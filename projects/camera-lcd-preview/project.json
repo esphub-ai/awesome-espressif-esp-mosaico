@@ -1,0 +1,9 @@
+{
+  "id": "8c69f33f-6bd7-4f51-84af-7baee22b5a0c",
+  "name": "ESP-Mosaico Camera LCD Preview",
+  "description": "Preview the camera module on the LCD.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/camera_lcd_preview"
+}

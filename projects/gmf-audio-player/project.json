@@ -1,0 +1,9 @@
+{
+  "id": "86c8bd49-ab8c-438c-8d29-8169f2effd95",
+  "name": "ESP-Mosaico GMF Audio Player",
+  "description": "Play Espressif’s sample MP3 through the audio codec.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/gmf_audio_player"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "06e9e9ef-4f4f-4d89-a8ea-d81b663a43e2",
+  "name": "ESP-Mosaico Living Worlds",
+  "description": "Run the official Raylib Lite living worlds example.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/living_worlds"
+}

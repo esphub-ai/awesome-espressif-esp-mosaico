@@ -1,0 +1,9 @@
+{
+  "id": "e0880e56-54cf-4b0c-9bd8-2a79a4b710af",
+  "name": "ESP-Mosaico Hello World",
+  "description": "Display Hello World and update a counter on touch. Modify the GSP scene and touch controller to build a new interface.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-utils/tree/f58f4f9e5363f908b17a8e1ea8fdf4dd77561ef1/mosaico-tools/templates/hello_world"
+}

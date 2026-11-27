@@ -1,0 +1,9 @@
+{
+  "id": "f519698c-e297-4344-bdc8-910be5f3d105",
+  "name": "ESP-Mosaico Tower Defense",
+  "description": "Run the official Raylib Lite tower defense example.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/tower_defense"
+}

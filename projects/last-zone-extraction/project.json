@@ -1,0 +1,9 @@
+{
+  "id": "f9713245-3c76-4749-9e94-86fb64623495",
+  "name": "ESP-Mosaico Last Zone Extraction",
+  "description": "Run the official Raylib Lite last zone extraction example.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/last_zone_extraction"
+}

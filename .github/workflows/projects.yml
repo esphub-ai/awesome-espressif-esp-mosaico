@@ -1,0 +1,177 @@
+name: Projects
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Single project slug to build and publish (leave blank for all projects)
+        type: string
+        required: false
+      version:
+        description: Release version override (semver or 7-40 char lowercase hex SHA; defaults to 12-char commit SHA)
+        type: string
+        required: false
+      publish:
+        description: Publish metadata and firmware releases to EspHub via /v1 API
+        type: boolean
+        default: true
+        required: false
+      promote:
+        description: Promote published releases as latest for each board
+        type: boolean
+        default: true
+        required: false
+
+permissions: {contents: read}
+
+concurrency:
+  group: >-
+    projects-${{
+      github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+      (github.ref == 'refs/heads/main' && 'main') ||
+      format('run-{0}', github.run_id)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Validate & plan
+    runs-on: ubuntu-24.04
+    outputs:
+      sdk_tag: ${{ steps.plan.outputs.sdk_tag }}
+      version: ${{ steps.plan.outputs.version }}
+      projects: ${{ steps.plan.outputs.projects }}
+      metadata_projects: ${{ steps.plan.outputs.metadata_projects }}
+      shards: ${{ steps.plan.outputs.shards }}
+      publish: ${{ steps.plan.outputs.publish }}
+      promote: ${{ steps.plan.outputs.promote }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Validate manifests
+        run: npm run validate
+      - name: Run unit tests
+        run: npm test
+      - name: Plan project builds
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          INPUT_PROJECT: ${{ inputs.project }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_PROMOTE: ${{ inputs.promote }}
+        run: node scripts/plan.mjs
+
+  build:
+    name: Build shard ${{ matrix.shard.shard }}
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/esp-mosaico-sccache
+          key: esp-mosaico-sccache-v1-shard-${{ matrix.shard.shard }}-${{ needs.plan.outputs.sdk_tag }}-${{ github.run_id }}
+          restore-keys: |
+            esp-mosaico-sccache-v1-shard-${{ matrix.shard.shard }}-${{ needs.plan.outputs.sdk_tag }}-
+            esp-mosaico-sccache-v1-shard-${{ matrix.shard.shard }}-
+      - name: Install pinned sccache
+        run: |
+          asset=sccache-v0.20.1-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/mozilla/sccache/releases/download/v0.20.1/$asset.tar.gz" -o "$RUNNER_TEMP/$asset.tar.gz"
+          echo "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9  $RUNNER_TEMP/$asset.tar.gz" | sha256sum -c
+          tar xOzf "$RUNNER_TEMP/$asset.tar.gz" "$asset/sccache" > "$RUNNER_TEMP/sccache"
+          chmod +x "$RUNNER_TEMP/sccache"
+      - name: Compile ESP-Mosaico projects
+        env:
+          PROJECTS_JSON: ${{ toJSON(matrix.shard.projects) }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/esp-mosaico-sccache" dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/esp-mosaico-sccache" dist' EXIT
+          mapfile -t slugs < <(jq -r '.[]' <<< "$PROJECTS_JSON")
+          docker run --rm -w /work \
+            -v "$PWD:/work:ro" \
+            -v "$PWD/dist:/out" \
+            -v "$RUNNER_TEMP/sccache:/usr/local/bin/sccache:ro" \
+            -v "$RUNNER_TEMP/esp-mosaico-sccache:/sccache" \
+            -e SCCACHE_DIR=/sccache \
+            -e SCCACHE_CACHE_SIZE=512M \
+            -e VERSION \
+            -e GITHUB_SHA \
+            espressif/idf:release-v6.2@sha256:0e714292d8b4e6e75cb42e25461716221448858e125d96dbfea09732964c412d bash -c '
+              set -eo pipefail
+              source "$IDF_PATH/export.sh" >/dev/null
+              python3 scripts/build.py --projects "$@" --version "$VERSION" --revision "$GITHUB_SHA" --out /out --sccache
+              sccache --stop-server || true
+            ' build "${slugs[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projects-shard-${{ matrix.shard.shard }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to EspHub
+    needs: [plan, build]
+    if: >-
+      ${{ !cancelled() &&
+          needs.plan.outputs.publish == 'true' &&
+          (needs.plan.outputs.projects != '[]' || needs.plan.outputs.metadata_projects != '[]') &&
+          (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+          github.repository == 'esphub-ai/awesome-espressif-esp-mosaico' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.projects != '[]'
+        with:
+          pattern: projects-shard-*
+          merge-multiple: true
+          path: dist
+      - name: Sync project metadata & publish releases
+        env:
+          ESPHUB_API_KEY: ${{ secrets.ESPHUB_API_KEY }}
+          ESPHUB_API_URL: ${{ vars.ESPHUB_API_URL || 'https://api.esphub.ai' }}
+          METADATA_PROJECTS: ${{ needs.plan.outputs.metadata_projects }}
+          BUILT_PROJECTS: ${{ needs.plan.outputs.projects }}
+          PROMOTE: ${{ needs.plan.outputs.promote }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ESPHUB_API_KEY" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing ESPHUB_API_KEY repository secret"
+              exit 1
+            fi
+            echo "::notice::Skipping EspHub publish: configure repository secret ESPHUB_API_KEY to enable publishing"
+            exit 0
+          fi
+          if [ "$METADATA_PROJECTS" != "[]" ]; then
+            node scripts/publish.mjs sync --projects-json "$METADATA_PROJECTS"
+          fi
+          if [ "$BUILT_PROJECTS" != "[]" ]; then
+            for build_json in dist/*/*/build.json; do
+              [ -f "$build_json" ] || continue
+              node scripts/publish.mjs release --dir "$(dirname "$build_json")" --promote "$PROMOTE"
+            done
+          fi

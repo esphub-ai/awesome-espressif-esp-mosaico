@@ -1,0 +1,16 @@
+{
+  "name": "awesome-espressif-esp-mosaico",
+  "version": "1.0.0",
+  "description": "EspHub projects and firmware examples for Espressif ESP-Mosaico",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/esphub-ai/awesome-espressif-esp-mosaico.git"
+  },
+  "scripts": {
+    "validate": "node scripts/validate.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}

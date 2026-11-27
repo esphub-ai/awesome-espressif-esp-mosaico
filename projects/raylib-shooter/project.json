@@ -1,0 +1,9 @@
+{
+  "id": "c9aaeab5-4516-4625-b092-cbeed3607f7c",
+  "name": "ESP-Mosaico Raylib Shooter",
+  "description": "Run the official Raylib Lite raylib shooter example.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/raylib_shooter"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "5feee2ce-71f8-4abd-afb4-5dcb1dab059c",
+  "name": "ESP-Mosaico Voice TTS",
+  "description": "Synthesize Chinese speech through the audio codec.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/voice_tts"
+}

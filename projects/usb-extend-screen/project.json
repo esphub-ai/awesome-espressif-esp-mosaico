@@ -1,0 +1,9 @@
+{
+  "id": "b3cb79a8-4bf2-487f-a60d-da797bfb47bd",
+  "name": "ESP-Mosaico USB Extend Screen",
+  "description": "Use the LCD as an extended USB screen with touch and audio.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/usb_extend_screen"
+}
