@@ -140,10 +140,35 @@ async function detectProjectKind(slug, dir, root) {
     validateGitSource(slug, "upstream.json", upstream);
     if (
       typeof upstream.project !== "string" ||
-      !safeRelativePathPattern.test(upstream.project) ||
-      dotSegmentPattern.test(upstream.project)
+      (upstream.project !== "." &&
+        (!safeRelativePathPattern.test(upstream.project) ||
+          dotSegmentPattern.test(upstream.project)))
     ) {
       throw Error(`${slug}: invalid upstream.json project path`);
+    }
+    if (upstream.submodules !== undefined && typeof upstream.submodules !== "boolean") {
+      throw Error(`${slug}: upstream.json submodules must be a boolean`);
+    }
+    if (
+      upstream.pip_requirements !== undefined &&
+      (typeof upstream.pip_requirements !== "string" ||
+        !safeRelativePathPattern.test(upstream.pip_requirements) ||
+        dotSegmentPattern.test(upstream.pip_requirements))
+    ) {
+      throw Error(`${slug}: invalid upstream.json pip_requirements path`);
+    }
+    if (upstream.bmgr !== undefined) {
+      if (
+        !upstream.bmgr ||
+        typeof upstream.bmgr !== "object" ||
+        Array.isArray(upstream.bmgr) ||
+        typeof upstream.bmgr.config !== "string" ||
+        !upstream.bmgr.config.trim() ||
+        typeof upstream.bmgr.board !== "string" ||
+        !upstream.bmgr.board.trim()
+      ) {
+        throw Error(`${slug}: invalid upstream.json bmgr config`);
+      }
     }
     return "upstream-patch";
   }
