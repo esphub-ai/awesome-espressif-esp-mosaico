@@ -61,15 +61,6 @@ index 6f1d097..5c4b01e 100644
  CONFIG_ESP_IRIS_USB_PRODUCT="ESP-Iris Mosaico Claw"
  CONFIG_ESP_IRIS_USB_CONSOLE_HOST_WAIT_MS=0
  # Claw accepts an installed image at its own startup boundary.
-@@ -123,7 +128,7 @@ CONFIG_DISPLAY_SERVICE_PRESENT_TE_GPIO=43
- CONFIG_LUA_MODULE_BOARD_MANAGER_DISPLAY_SHAPE_ROUNDED_RECT=y
- CONFIG_LUA_MODULE_BOARD_MANAGER_DISPLAY_CORNER_RADIUS=60
- 
--CONFIG_SPI_FLASH_AUTO_SUSPEND=y
-+# CONFIG_SPI_FLASH_AUTO_SUSPEND is not set
- # default:
- CONFIG_SPI_FLASH_SUSPEND_TSUS_VAL_US=50
- # default:
 diff --git a/components/mosaic_ui/CMakeLists.txt b/components/mosaic_ui/CMakeLists.txt
 index 8129924..72f08c1 100644
 --- a/components/mosaic_ui/CMakeLists.txt
