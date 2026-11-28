@@ -93,6 +93,11 @@ def checkout(parent: Path, source: dict, name: str | None = None) -> Path:
         check=True,
     )
     subprocess.run(["git", "-C", str(directory), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+    if source.get("submodules"):
+        subprocess.run(
+            ["git", "-C", str(directory), "submodule", "update", "--init", "--recursive"],
+            check=True,
+        )
     return directory
 
 
@@ -308,8 +313,28 @@ def build_project(
         source = checkout(work, upstream)
         upstream_root = source
         subprocess.run(["git", "-C", str(source), "apply", str(patch_file.resolve())], check=True)
-        project = source / upstream["project"]
+        project = source if upstream["project"] == "." else source / upstream["project"]
+        pip_req = upstream.get("pip_requirements")
+        if pip_req:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--quiet", "-r", str(project / pip_req)],
+                check=True,
+            )
+        bmgr = upstream.get("bmgr")
+        if bmgr:
+            subprocess.run(
+                ["idf.py", "-C", str(project), "-B", str(build_dir), "bmgr", "-c", bmgr["config"], "-b", bmgr["board"]],
+                cwd=str(project),
+                env=env,
+                check=True,
+            )
+            stale_sdkconfig = project / "sdkconfig"
+            if stale_sdkconfig.is_file():
+                stale_sdkconfig.unlink()
         append_mosaico_esphub_sdkconfig(project / "sdkconfig.defaults", board["flash_mb"], partitions)
+        target_defaults = project / f"sdkconfig.defaults.{board['soc']}"
+        if target_defaults.is_file():
+            append_mosaico_esphub_sdkconfig(target_defaults, board["flash_mb"], partitions)
     elif (local_project / "CMakeLists.txt").is_file():
         project = work / "project"
         shutil.copytree(local_project, project)

@@ -1,0 +1,9 @@
+{
+  "id": "2d561bf8-84ec-40b9-99bc-811330d8b8d1",
+  "name": "ESP-Mosaico Claw",
+  "description": "Run the ESP-Mosaico factory firmware with Mosaic 480x480 touch UI, ESP-Claw AI agent runtime, camera, album, weather, and Bluetooth audio.",
+  "boards": [
+    "espressif/esp-mosaico"
+  ],
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-claw/tree/1074bac0b11b23c27d2b9953c7205b57122d62be"
+}

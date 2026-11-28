@@ -1,0 +1,805 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 280f8da..c98ccf2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -19,11 +19,10 @@ if(ESP_MOSAICO_BUILD_PROFILE)
+     include("${ESP_MOSAICO_BUILD_PROFILE_PATH}")
+ endif()
+ 
+-include("${CMAKE_SOURCE_DIR}/tools/cmake/flash_partition_defaults.cmake")
+-
+ set(MOSAICO_UTILS_ROOT "${CMAKE_CURRENT_LIST_DIR}/third-party/esp-mosaico-utils")
+ # Requirements are expanded before Kconfig; ESP-Iris only uses the HS USB transport.
+ set(ESP_IRIS_BUILD_PROFILE "usb" CACHE STRING "ESP-Iris dependency profile" FORCE)
++list(APPEND EXTRA_COMPONENT_DIRS "$ENV{EH_AGENT_DIR}")
+ list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/third-party/esp-claw/components/common/esp_video")
+ # idf.py loads the Iris flash/monitor extension only from trusted component sources.
+ list(APPEND EXTRA_COMPONENT_DIRS "${MOSAICO_UTILS_ROOT}/ESP-Iris/components/esp_iris")
+@@ -98,7 +97,7 @@ add_custom_target(edge_agent_prepare_system_fs_image ALL
+     VERBATIM
+ )
+ 
+-littlefs_create_partition_image(system "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}" FLASH_IN_PROJECT)
++add_custom_target(littlefs_system_bin)
+ 
+ # Skill / Lua resources are baked into the read-only system partition so DATA
+ # recovery does not depend on a writable copy surviving.
+@@ -117,3 +116,21 @@ add_dependencies(skill_builder_sync_skills edge_agent_prepare_system_fs_image)
+ add_dependencies(lua_module_builder_sync_builtin_scripts edge_agent_prepare_system_fs_image)
+ add_dependencies(lua_module_builder_sync_docs edge_agent_prepare_system_fs_image)
+ add_dependencies(littlefs_system_bin edge_agent_prepare_system_fs_image)
++
++set(ESPHUB_ASSETS_GZ "${CMAKE_BINARY_DIR}/esphub_assets.bin.gz")
++set(ESPHUB_UI_ASSETS_DIR "${CMAKE_BINARY_DIR}/esp-idf/mosaic_ui/ui_apps")
++add_custom_command(
++    OUTPUT "${ESPHUB_ASSETS_GZ}"
++    COMMAND ${CMAKE_COMMAND} -E env python3
++            "${CMAKE_SOURCE_DIR}/tools/cmake/pack_esphub_assets.py"
++            --system-dir "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}"
++            --ui-apps-dir "${ESPHUB_UI_ASSETS_DIR}"
++            --output "${ESPHUB_ASSETS_GZ}"
++    DEPENDS littlefs_system_bin mosaic_ui_stage_assets
++    COMMENT "esphub: packing compressed system + ui_apps assets"
++    VERBATIM
++)
++add_custom_target(esphub_pack_assets DEPENDS "${ESPHUB_ASSETS_GZ}")
++idf_component_get_property(ESPHUB_MAIN_LIB main COMPONENT_LIB)
++target_add_binary_data(${ESPHUB_MAIN_LIB} "${ESPHUB_ASSETS_GZ}" BINARY DEPENDS "${ESPHUB_ASSETS_GZ}")
++add_dependencies(${ESPHUB_MAIN_LIB} esphub_pack_assets)
+diff --git a/boards/esp_mosaico/sdkconfig.defaults.board b/boards/esp_mosaico/sdkconfig.defaults.board
+index 6f1d097..838bd19 100644
+--- a/boards/esp_mosaico/sdkconfig.defaults.board
++++ b/boards/esp_mosaico/sdkconfig.defaults.board
+@@ -3,7 +3,6 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+ 
+ CONFIG_PARTITION_TABLE_CUSTOM=y
+-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB.csv"
+ 
+ CONFIG_SPIRAM=y
+ CONFIG_SPIRAM_MODE_OCT=y
+@@ -67,7 +66,7 @@ CONFIG_ESP_IRIS_SYSTEM_INVENTORY=y
+ CONFIG_ESP_IRIS_TRANSPORT_USB=y
+ # CONFIG_ESP_IRIS_TRANSPORT_TCP is not set
+ # Share crash-loop state with Vibe Mode.
+-CONFIG_ESP_IRIS_NVS_PARTITION_NAME="sysmeta"
++CONFIG_ESP_IRIS_NVS_PARTITION_NAME="nvs"
+ CONFIG_ESP_IRIS_USB_PRODUCT="ESP-Iris Mosaico Claw"
+ CONFIG_ESP_IRIS_USB_CONSOLE_HOST_WAIT_MS=0
+ # Claw accepts an installed image at its own startup boundary.
+diff --git a/components/mosaic_ui/CMakeLists.txt b/components/mosaic_ui/CMakeLists.txt
+index 8129924..53d012d 100644
+--- a/components/mosaic_ui/CMakeLists.txt
++++ b/components/mosaic_ui/CMakeLists.txt
+@@ -123,14 +123,4 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+ 
+     add_custom_target(mosaic_ui_stage_assets DEPENDS ${UI_STAGED_FILES})
+     add_dependencies(${COMPONENT_LIB} mosaic_ui_stage_assets)
+-
+-    spiffs_create_partition_assets(
+-        ui_apps
+-        "${UI_ASSETS_DIR}"
+-        FLASH_IN_PROJECT
+-        MMAP_FILE_SUPPORT_FORMAT ".gspb,.lua"
+-        MMAP_FILE_ALIGNMENT 64
+-        IMPORT_INC_PATH "${CMAKE_CURRENT_BINARY_DIR}"
+-        DEPENDS mosaic_ui_stage_assets
+-    )
+ endif()
+diff --git a/components/mosaic_ui/core/mosaic_esp_platform.c b/components/mosaic_ui/core/mosaic_esp_platform.c
+index e1fa82d..01fcd09 100644
+--- a/components/mosaic_ui/core/mosaic_esp_platform.c
++++ b/components/mosaic_ui/core/mosaic_esp_platform.c
+@@ -15,14 +15,14 @@
+ #include "claw_paths.h"
+ #include "esp_check.h"
+ #include "esp_heap_caps.h"
+-#include "esp_mmap_assets.h"
+ #include "esp_timer.h"
+ #include "gsp/gsp_font_catalog.h"
+ #include "mosaic_app_shell.h"
+ #include "mosaic_camera.h"
+ #include "mosaic_logic.h"
+ 
+-#define MOSAIC_UI_ASSETS_PARTITION "ui_apps"
++#define MOSAIC_UI_ASSETS_DIR "/nand/.esphub_ui_apps"
++#define MOSAIC_UI_ASSET_CACHE_MAX 64U
+ #define MOSAIC_ASSET_NAME_MAX 32U
+ #define MOSAIC_POINTER_SAMPLE_DELTA 12
+ #define MOSAIC_FONT_PATH_MAX 128U
+@@ -51,9 +51,16 @@ typedef struct {
+     bool stopping;
+ } mosaic_esp_app_t;
+ 
++typedef struct {
++    char name[MOSAIC_ASSET_NAME_MAX];
++    uint8_t* data;
++    size_t size;
++} mosaic_cached_asset_t;
++
+ struct mosaic_esp_platform_t {
+     mosaic_esp_platform_config_t config;
+-    mmap_assets_handle_t assets;
++    mosaic_cached_asset_t asset_cache[MOSAIC_UI_ASSET_CACHE_MAX];
++    size_t asset_cache_count;
+     gsp_font_catalog_t* font_catalog;
+     uint8_t* dynamic_font_data;
+     size_t dynamic_font_size;
+@@ -224,32 +231,23 @@ static esp_err_t load_dynamic_font(mosaic_esp_platform_handle_t platform)
+     return ESP_OK;
+ }
+ 
+-static esp_err_t open_assets(mosaic_esp_platform_handle_t platform)
++static void free_asset_cache(mosaic_esp_platform_handle_t platform)
+ {
+-    if (platform->assets != NULL) {
+-        return ESP_OK;
++    if (platform == NULL) {
++        return;
+     }
+-    const mmap_assets_config_t config = {
+-        .partition_label = MOSAIC_UI_ASSETS_PARTITION,
+-        .max_files = 0,
+-        .checksum = 0,
+-        .flags = {
+-            .mmap_enable = true,
+-            .use_fs = false,
+-            .app_bin_check = false,
+-            .full_check = true,
+-            .metadata_check = false,
+-        },
+-    };
+-    esp_err_t err = mmap_assets_new(&config, &platform->assets);
+-    if (err != ESP_OK) {
+-        printf("mosaic_platform: open %s failed: %s\n",
+-            MOSAIC_UI_ASSETS_PARTITION, esp_err_to_name(err));
+-        return err;
++    for (size_t i = 0; i < platform->asset_cache_count; ++i) {
++        free(platform->asset_cache[i].data);
++        platform->asset_cache[i].data = NULL;
++        platform->asset_cache[i].size = 0;
++        platform->asset_cache[i].name[0] = '\0';
+     }
+-    printf("mosaic_platform: mapped %s (%d assets)\n",
+-        MOSAIC_UI_ASSETS_PARTITION,
+-        mmap_assets_get_stored_files(platform->assets));
++    platform->asset_cache_count = 0;
++}
++
++static esp_err_t open_assets(mosaic_esp_platform_handle_t platform)
++{
++    (void)platform;
+     return ESP_OK;
+ }
+ 
+@@ -261,31 +259,65 @@ static esp_err_t find_asset(mosaic_esp_platform_handle_t platform,
+         || out_data == NULL || out_size == NULL) {
+         return ESP_ERR_INVALID_ARG;
+     }
+-    ESP_RETURN_ON_ERROR(
+-        open_assets(platform), "mosaic_platform", "open assets");
+     char expected[MOSAIC_ASSET_NAME_MAX];
+     int written
+         = snprintf(expected, sizeof(expected), "%s.%s", app_name, extension);
+     if (written < 0 || (size_t)written >= sizeof(expected)) {
+         return ESP_ERR_INVALID_SIZE;
+     }
+-    const int count = mmap_assets_get_stored_files(platform->assets);
+-    for (int index = 0; index < count; ++index) {
+-        const char* name = mmap_assets_get_name(platform->assets, index);
+-        if (name == NULL || strcmp(name, expected) != 0) {
+-            continue;
+-        }
+-        const int raw_size = mmap_assets_get_size(platform->assets, index);
+-        const void* data = mmap_assets_get_mem(platform->assets, index);
+-        if (data == NULL || raw_size <= 0) {
+-            return ESP_ERR_INVALID_SIZE;
++    for (size_t index = 0; index < platform->asset_cache_count; ++index) {
++        if (strcmp(platform->asset_cache[index].name, expected) == 0) {
++            *out_data = platform->asset_cache[index].data;
++            *out_size = platform->asset_cache[index].size;
++            return ESP_OK;
+         }
+-        *out_data = data;
+-        *out_size = (size_t)raw_size;
+-        return ESP_OK;
+     }
+-    printf("mosaic_platform: asset %s not found\n", expected);
+-    return ESP_ERR_NOT_FOUND;
++    if (platform->asset_cache_count >= MOSAIC_UI_ASSET_CACHE_MAX) {
++        printf("mosaic_platform: asset cache full for %s\n", expected);
++        return ESP_ERR_NO_MEM;
++    }
++    char path[96];
++    int path_len = snprintf(path, sizeof(path), "%s/%s", MOSAIC_UI_ASSETS_DIR, expected);
++    if (path_len < 0 || (size_t)path_len >= sizeof(path)) {
++        return ESP_ERR_INVALID_SIZE;
++    }
++    FILE* file = fopen(path, "rb");
++    if (file == NULL) {
++        printf("mosaic_platform: asset %s not found at %s\n", expected, path);
++        return ESP_ERR_NOT_FOUND;
++    }
++    if (fseek(file, 0, SEEK_END) != 0) {
++        fclose(file);
++        return ESP_FAIL;
++    }
++    const long raw_size = ftell(file);
++    if (raw_size <= 0 || fseek(file, 0, SEEK_SET) != 0) {
++        fclose(file);
++        return ESP_ERR_INVALID_SIZE;
++    }
++    uint8_t* data = heap_caps_malloc(
++        (size_t)raw_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (data == NULL) {
++        fclose(file);
++        printf("mosaic_platform: allocate asset %s (%ld bytes) failed\n",
++            expected, raw_size);
++        return ESP_ERR_NO_MEM;
++    }
++    const size_t read_size = fread(data, 1, (size_t)raw_size, file);
++    fclose(file);
++    if (read_size != (size_t)raw_size) {
++        free(data);
++        printf("mosaic_platform: read asset %s failed (%u/%ld)\n",
++            expected, (unsigned)read_size, raw_size);
++        return ESP_FAIL;
++    }
++    mosaic_cached_asset_t* slot = &platform->asset_cache[platform->asset_cache_count++];
++    strlcpy(slot->name, expected, sizeof(slot->name));
++    slot->data = data;
++    slot->size = (size_t)raw_size;
++    *out_data = data;
++    *out_size = (size_t)raw_size;
++    return ESP_OK;
+ }
+ 
+ static esp_err_t open_font_catalog(mosaic_esp_platform_handle_t platform)
+@@ -955,14 +987,14 @@ esp_err_t mosaic_esp_platform_create(const mosaic_esp_platform_config_t* config,
+     }
+     err = open_font_catalog(platform);
+     if (err != ESP_OK) {
+-        mmap_assets_del(platform->assets);
++        free_asset_cache(platform);
+         free(platform);
+         return err;
+     }
+     err = load_dynamic_font(platform);
+     if (err != ESP_OK) {
+         gsp_font_catalog_destroy(platform->font_catalog);
+-        mmap_assets_del(platform->assets);
++        free_asset_cache(platform);
+         free(platform);
+         return err;
+     }
+@@ -1020,9 +1052,7 @@ esp_err_t mosaic_esp_platform_delete(mosaic_esp_platform_handle_t platform)
+     if (platform->font_catalog != NULL) {
+         gsp_font_catalog_destroy(platform->font_catalog);
+     }
+-    if (platform->assets != NULL) {
+-        mmap_assets_del(platform->assets);
+-    }
++    free_asset_cache(platform);
+     free(platform->dynamic_font_data);
+     free(platform);
+     return ESP_OK;
+diff --git a/components/wifi_manager/wifi_manager.c b/components/wifi_manager/wifi_manager.c
+index 97540be..926122c 100644
+--- a/components/wifi_manager/wifi_manager.c
++++ b/components/wifi_manager/wifi_manager.c
+@@ -938,8 +938,14 @@ esp_err_t wifi_manager_init(void)
+         WIFI_MANAGER_COMMAND_DEPTH, sizeof(wifi_manager_command_t));
+     if (s_command_queue == NULL) return ESP_ERR_NO_MEM;
+ 
+-    ESP_ERROR_CHECK(esp_netif_init());
+-    ESP_ERROR_CHECK(esp_event_loop_create_default());
++    esp_err_t netif_err = esp_netif_init();
++    if (netif_err != ESP_OK && netif_err != ESP_ERR_INVALID_STATE) {
++        ESP_ERROR_CHECK(netif_err);
++    }
++    esp_err_t loop_err = esp_event_loop_create_default();
++    if (loop_err != ESP_OK && loop_err != ESP_ERR_INVALID_STATE) {
++        ESP_ERROR_CHECK(loop_err);
++    }
+     s_sta_netif = esp_netif_create_default_wifi_sta();
+     s_ap_netif = esp_netif_create_default_wifi_ap();
+     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 912045d..f21189e 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -2,6 +2,8 @@ idf_component_register(
+     SRC_DIRS "." "platform"
+     INCLUDE_DIRS "." "platform"
+     PRIV_REQUIRES
++        eh_agent
++        espressif__gmf_io
+         app_update
+         app_settings_service
+         app_system_config
+diff --git a/main/app_fs.c b/main/app_fs.c
+index 9347877..8d2f261 100644
+--- a/main/app_fs.c
++++ b/main/app_fs.c
+@@ -5,6 +5,7 @@
+  */
+ #include "app_fs.h"
+ 
++#include <inttypes.h>
+ #include <stdio.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
+@@ -15,6 +16,7 @@
+ #include <unistd.h>
+ 
+ #include "ramfs.h"
++#include "gzip_miniz.h"
+ #include "esp_attr.h"
+ #include "esp_littlefs.h"
+ #include "esp_heap_caps.h"
+@@ -27,8 +29,15 @@
+ #include "freertos/task.h"
+ #include "setup_nand_flash.h"
+ 
+-#define APP_FS_SYSTEM_PARTITION_LABEL   "system"
++#define APP_FS_SYSTEM_PARTITION_LABEL   "data"
+ #define APP_FS_NAND_DEVICE_NAME          "nand_flash"
++#define APP_FS_UI_APPS_BASE_PATH         "/nand/.esphub_ui_apps"
++#define APP_FS_BUNDLE_MARKER_NAME        ".esphub_assets_sha256"
++#define APP_FS_BUNDLE_HEADER_SIZE        (36U)
++#define APP_FS_BUNDLE_DIGEST_SIZE        (32U)
++
++extern const uint8_t esphub_assets_start[] asm("_binary_esphub_assets_bin_gz_start");
++extern const uint8_t esphub_assets_end[] asm("_binary_esphub_assets_bin_gz_end");
+ 
+ #define APP_FS_RAMFS_MAX_FILES          (8)
+ #define APP_FS_RAMFS_MAX_BYTES          (512 * 1024)
+@@ -310,7 +319,8 @@ static esp_err_t remove_directory_contents(const char *dir_path)
+                      child, strerror(errno));
+             result = ESP_FAIL;
+         } else if (S_ISDIR(st.st_mode) && strcmp(dir_path, s_storage_base_path) == 0 &&
+-                   strcmp(entry->d_name, s_factory_reset_preserved_dir_name) == 0) {
++                   (strcmp(entry->d_name, s_factory_reset_preserved_dir_name) == 0 ||
++                    strcmp(entry->d_name, ".esphub_ui_apps") == 0)) {
+             ESP_LOGI(TAG, "preserving factory reset directory: %s", child);
+         } else if (S_ISDIR(st.st_mode)) {
+             result = remove_directory_contents(child);
+@@ -334,13 +344,223 @@ static esp_err_t remove_directory_contents(const char *dir_path)
+     return result;
+ }
+ 
++typedef struct {
++    const uint8_t *data;
++    size_t len;
++    size_t offset;
++} bundle_reader_t;
++
++static int bundle_memory_read(uint8_t *data, int size, void *ctx)
++{
++    bundle_reader_t *reader = (bundle_reader_t *)ctx;
++    if (reader == NULL || data == NULL || size <= 0) {
++        return -1;
++    }
++    size_t remaining = reader->len - reader->offset;
++    size_t count = remaining < (size_t)size ? remaining : (size_t)size;
++    if (count > 0U) {
++        memcpy(data, reader->data + reader->offset, count);
++        reader->offset += count;
++    }
++    return (int)count;
++}
++
++static esp_err_t gzip_read_exact(gzip_miniz_handle_t gzip, uint8_t *dst, size_t len)
++{
++    size_t got = 0;
++    while (got < len) {
++        int n = gzip_miniz_read(gzip, dst + got, (int)(len - got));
++        if (n <= 0) {
++            return ESP_ERR_INVALID_RESPONSE;
++        }
++        got += (size_t)n;
++    }
++    return ESP_OK;
++}
++
++static esp_err_t ensure_parent_dirs(const char *full_path)
++{
++    char tmp[APP_FS_RECOVERY_PATH_SIZE];
++    if (strlcpy(tmp, full_path, sizeof(tmp)) >= sizeof(tmp)) {
++        return ESP_ERR_INVALID_SIZE;
++    }
++    for (char *p = tmp + 1; *p != '\0'; ++p) {
++        if (*p == '/') {
++            *p = '\0';
++            if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
++                return ESP_FAIL;
++            }
++            *p = '/';
++        }
++    }
++    return ESP_OK;
++}
++
++static bool bundle_marker_matches(const char *base_path, const uint8_t expected[APP_FS_BUNDLE_DIGEST_SIZE])
++{
++    char path[96];
++    if (snprintf(path, sizeof(path), "%s/%s", base_path, APP_FS_BUNDLE_MARKER_NAME) >= (int)sizeof(path)) {
++        return false;
++    }
++    FILE *f = fopen(path, "rb");
++    if (!f) {
++        return false;
++    }
++    uint8_t actual[APP_FS_BUNDLE_DIGEST_SIZE];
++    size_t n = fread(actual, 1, sizeof(actual), f);
++    int extra = fgetc(f);
++    fclose(f);
++    return n == sizeof(actual) && extra == EOF && memcmp(actual, expected, sizeof(actual)) == 0;
++}
++
++static esp_err_t write_bundle_marker(const char *base_path, const uint8_t digest[APP_FS_BUNDLE_DIGEST_SIZE])
++{
++    char path[96];
++    if (snprintf(path, sizeof(path), "%s/%s", base_path, APP_FS_BUNDLE_MARKER_NAME) >= (int)sizeof(path)) {
++        return ESP_ERR_INVALID_SIZE;
++    }
++    FILE *f = fopen(path, "wb");
++    ESP_RETURN_ON_FALSE(f != NULL, ESP_FAIL, TAG, "open marker failed: %s", path);
++    size_t written = fwrite(digest, 1, APP_FS_BUNDLE_DIGEST_SIZE, f);
++    int closed = fclose(f);
++    return (written == APP_FS_BUNDLE_DIGEST_SIZE && closed == 0) ? ESP_OK : ESP_FAIL;
++}
++
++static esp_err_t extract_embedded_assets_if_needed(void)
++{
++    const size_t total = (size_t)(esphub_assets_end - esphub_assets_start);
++    ESP_RETURN_ON_FALSE(total > APP_FS_BUNDLE_HEADER_SIZE &&
++                        memcmp(esphub_assets_start, "EHMA", 4) == 0,
++                        ESP_ERR_INVALID_STATE, TAG, "Invalid embedded EspHub asset bundle");
++    const uint8_t *digest = esphub_assets_start + 4;
++
++    if (bundle_marker_matches(s_system_base_path, digest) &&
++        bundle_marker_matches(APP_FS_UI_APPS_BASE_PATH, digest)) {
++        ESP_LOGI(TAG, "Embedded EspHub assets already extracted and up to date");
++        return ESP_OK;
++    }
++
++    ESP_LOGI(TAG, "Extracting embedded EspHub assets (%u bytes compressed)...",
++             (unsigned)(total - APP_FS_BUNDLE_HEADER_SIZE));
++    (void)remove_directory_contents(s_system_base_path);
++    if (mkdir(APP_FS_UI_APPS_BASE_PATH, 0777) != 0 && errno != EEXIST) {
++        ESP_LOGE(TAG, "Failed to create %s (%s)", APP_FS_UI_APPS_BASE_PATH, strerror(errno));
++        return ESP_FAIL;
++    }
++    (void)remove_directory_contents(APP_FS_UI_APPS_BASE_PATH);
++
++    bundle_reader_t reader = {
++        .data = esphub_assets_start + APP_FS_BUNDLE_HEADER_SIZE,
++        .len = total - APP_FS_BUNDLE_HEADER_SIZE,
++        .offset = 0,
++    };
++    gzip_miniz_cfg_t gzip_cfg = {
++        .read_cb = bundle_memory_read,
++        .chunk_size = 4096,
++        .ctx = &reader,
++    };
++    gzip_miniz_handle_t gzip = gzip_miniz_init(&gzip_cfg);
++    ESP_RETURN_ON_FALSE(gzip != NULL, ESP_ERR_NO_MEM, TAG, "Failed to init gzip decoder");
++
++    uint8_t *io_buf = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!io_buf) {
++        io_buf = malloc(4096);
++    }
++    if (!io_buf) {
++        gzip_miniz_deinit(gzip);
++        return ESP_ERR_NO_MEM;
++    }
++
++    esp_err_t err = ESP_OK;
++    uint32_t extracted_count = 0;
++    while (true) {
++        uint8_t hdr[6];
++        err = gzip_read_exact(gzip, hdr, sizeof(hdr));
++        if (err != ESP_OK) {
++            break;
++        }
++        uint16_t path_len = (uint16_t)hdr[0] | ((uint16_t)hdr[1] << 8);
++        uint32_t data_len = (uint32_t)hdr[2] | ((uint32_t)hdr[3] << 8) |
++                            ((uint32_t)hdr[4] << 16) | ((uint32_t)hdr[5] << 24);
++        if (path_len == 0 && data_len == 0) {
++            break;
++        }
++        if (path_len >= 192U) {
++            err = ESP_ERR_INVALID_SIZE;
++            break;
++        }
++        char rel_path[192];
++        err = gzip_read_exact(gzip, (uint8_t *)rel_path, path_len);
++        if (err != ESP_OK) {
++            break;
++        }
++        rel_path[path_len] = '\0';
++
++        char full_path[APP_FS_RECOVERY_PATH_SIZE];
++        int written;
++        if (strncmp(rel_path, "_ui_apps/", 9) == 0) {
++            written = snprintf(full_path, sizeof(full_path), "%s/%s",
++                               APP_FS_UI_APPS_BASE_PATH, rel_path + 9);
++        } else {
++            written = snprintf(full_path, sizeof(full_path), "%s/%s",
++                               s_system_base_path, rel_path);
++        }
++        if (written <= 0 || written >= (int)sizeof(full_path)) {
++            err = ESP_ERR_INVALID_SIZE;
++            break;
++        }
++        err = ensure_parent_dirs(full_path);
++        if (err != ESP_OK) {
++            break;
++        }
++
++        FILE *out = fopen(full_path, "wb");
++        if (!out) {
++            ESP_LOGE(TAG, "open extract target failed: %s (%s)", full_path, strerror(errno));
++            err = ESP_FAIL;
++            break;
++        }
++        uint32_t remaining = data_len;
++        while (remaining > 0) {
++            size_t chunk = remaining > 4096U ? 4096U : remaining;
++            err = gzip_read_exact(gzip, io_buf, chunk);
++            if (err != ESP_OK) {
++                break;
++            }
++            if (fwrite(io_buf, 1, chunk, out) != chunk) {
++                ESP_LOGE(TAG, "write extract target failed: %s (%s)", full_path, strerror(errno));
++                err = ESP_FAIL;
++                break;
++            }
++            remaining -= (uint32_t)chunk;
++        }
++        if (fclose(out) != 0 && err == ESP_OK) {
++            err = ESP_FAIL;
++        }
++        if (err != ESP_OK) {
++            break;
++        }
++        ++extracted_count;
++    }
++
++    free(io_buf);
++    gzip_miniz_deinit(gzip);
++    ESP_RETURN_ON_ERROR(err, TAG, "Failed to extract embedded EspHub assets");
++    ESP_RETURN_ON_ERROR(write_bundle_marker(s_system_base_path, digest), TAG,
++                        "Failed to write system asset marker");
++    ESP_RETURN_ON_ERROR(write_bundle_marker(APP_FS_UI_APPS_BASE_PATH, digest), TAG,
++                        "Failed to write ui_apps asset marker");
++    ESP_LOGI(TAG, "Extracted %" PRIu32 " embedded EspHub asset files", extracted_count);
++    return ESP_OK;
++}
++
+ static esp_err_t app_fs_init_system(void)
+ {
+     const esp_vfs_littlefs_conf_t mount_config = {
+         .base_path = s_system_base_path,
+         .partition_label = APP_FS_SYSTEM_PARTITION_LABEL,
+-        .format_if_mount_failed = false,
+-        .read_only = true,
++        .format_if_mount_failed = true,
++        .read_only = false,
+         .dont_mount = false,
+         .grow_on_mount = false,
+     };
+@@ -349,8 +569,9 @@ static esp_err_t app_fs_init_system(void)
+     ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount system LittleFS: %s",
+                         esp_err_to_name(err));
+ 
+-    ESP_LOGI(TAG, "System LittleFS mounted at %s", s_system_base_path);
+-    return ESP_OK;
++    ESP_LOGI(TAG, "System LittleFS mounted at %s (partition %s)",
++             s_system_base_path, APP_FS_SYSTEM_PARTITION_LABEL);
++    return extract_embedded_assets_if_needed();
+ }
+ 
+ static esp_err_t app_fs_init_storage(void)
+diff --git a/main/app_recovery.c b/main/app_recovery.c
+index b9899a2..cea2a66 100644
+--- a/main/app_recovery.c
++++ b/main/app_recovery.c
+@@ -1,16 +1,16 @@
+ // SPDX-License-Identifier: Apache-2.0
+ #include "app_recovery.h"
+ 
+-#include "esp_iris.h"
+ #include "esp_ota_ops.h"
+ 
+ esp_err_t app_recovery_mark_healthy(void)
+ {
+     esp_ota_img_states_t state;
+     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_ERR_NOT_FOUND) {
+-        // A native first install has blank otadata and no pending OTA receipt.
+         return ESP_OK;
+     }
+-    // ESP-Iris accepts a pending image and reports HEALTHY to the host.
+-    return esp_iris_mark_healthy();
++    if (state == ESP_OTA_IMG_PENDING_VERIFY) {
++        return esp_ota_mark_app_valid_cancel_rollback();
++    }
++    return ESP_OK;
+ }
+diff --git a/main/main.c b/main/main.c
+index 677e7a2..aff2c9b 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -3,6 +3,9 @@
+  *
+  * SPDX-License-Identifier: Apache-2.0
+  */
++#include "eh_agent.h"
++#include "cJSON.h"
++#include "nvs.h"
+ #include "app_claw.h"
+ #include "app_claw_hw_bridge.h"
+ #include "app_capabilities.h"
+@@ -701,13 +704,49 @@ static esp_err_t main_wechat_login_mark_persisted(void)
+ static esp_err_t init_nvs(void)
+ {
+     esp_err_t err = nvs_flash_init();
+-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+-        ESP_ERROR_CHECK(nvs_flash_erase());
+-        err = nvs_flash_init();
++    if (err == ESP_ERR_INVALID_STATE) {
++        return ESP_OK;
+     }
+     return err;
+ }
+ 
++static void seed_wifi_from_esphub(app_config_t *config)
++{
++    if (config == NULL || config->wifi_ssid[0] != '\0') {
++        return;
++    }
++    nvs_handle_t nvs = 0;
++    if (nvs_open("eh", NVS_READONLY, &nvs) != ESP_OK) {
++        return;
++    }
++    size_t len = 0;
++    if (nvs_get_str(nvs, "wifis", NULL, &len) == ESP_OK && len > 1U && len <= 4096U) {
++        char *json = malloc(len);
++        if (json != NULL) {
++            if (nvs_get_str(nvs, "wifis", json, &len) == ESP_OK) {
++                cJSON *arr = cJSON_Parse(json);
++                if (cJSON_IsArray(arr) && cJSON_GetArraySize(arr) > 0) {
++                    const cJSON *first = cJSON_GetArrayItem(arr, 0);
++                    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(first, "s");
++                    const cJSON *pass = cJSON_GetObjectItemCaseSensitive(first, "p");
++                    if (cJSON_IsString(ssid) && ssid->valuestring != NULL && ssid->valuestring[0] != '\0') {
++                        strlcpy(config->wifi_ssid, ssid->valuestring, sizeof(config->wifi_ssid));
++                        if (cJSON_IsString(pass) && pass->valuestring != NULL) {
++                            strlcpy(config->wifi_password, pass->valuestring, sizeof(config->wifi_password));
++                        } else {
++                            config->wifi_password[0] = '\0';
++                        }
++                        ESP_LOGI(TAG, "Seeded Wi-Fi SSID from EspHub NVS: %s", config->wifi_ssid);
++                    }
++                }
++                cJSON_Delete(arr);
++            }
++            free(json);
++        }
++    }
++    nvs_close(nvs);
++}
++
+ static esp_err_t init_timezone(const char *timezone)
+ {
+     esp_err_t ret = ESP_OK;
+@@ -882,8 +921,6 @@ static esp_err_t main_install_touch_mux(void)
+ 
+ void app_main(void)
+ {
+-    /* Count early startup crashes toward ESP-Iris crash-loop recovery. */
+-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_iris_boot_probe());
+ #if defined(ESP_MOSAICO_REMOTE_DEBUG) && APP_ENABLE_CLAW_TASKS
+     (void)esp_remote_mosaic_adapter_start();
+ #endif
+@@ -896,8 +933,8 @@ void app_main(void)
+     ESP_LOGI(TAG, "Edge Agent version: %s", edge_agent_get_version());
+     ESP_ERROR_CHECK(app_allocate_runtime_state());
+     ESP_ERROR_CHECK(init_nvs());
+-    /* Keep Iris OTA and Vibe Mode entry reachable even if later startup fails. */
+-    iris_ota_support_start();
++    const eh_config_t eh_cfg = { .manage_network = false };
++    ESP_ERROR_CHECK(eh_agent_start_with_config(&eh_cfg));
+     ESP_ERROR_CHECK(app_config_init());
+     bool factory_reset_pending = false;
+     ESP_ERROR_CHECK(app_factory_reset_is_pending(&factory_reset_pending));
+@@ -907,6 +944,7 @@ void app_main(void)
+         ESP_ERROR_CHECK(app_config_reset_all());
+     }
+     ESP_ERROR_CHECK(app_config_load(s_config));
++    seed_wifi_from_esphub(s_config);
+     app_config_to_claw(s_config, s_claw_config);
+     init_timezone(app_config_get_timezone(s_config)); // no need to check error
+     /* BSP setup initializes the custom I2C provider through Board Manager. */
+diff --git a/sdkconfig.defaults b/sdkconfig.defaults
+index 27373ea..7861294 100644
+--- a/sdkconfig.defaults
++++ b/sdkconfig.defaults
+@@ -4,7 +4,6 @@
+ CONFIG_FREERTOS_HZ=1000
+ CONFIG_BOOTLOADER_LOG_LEVEL_ERROR=y
+ CONFIG_PARTITION_TABLE_CUSTOM=y
+-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB.csv"
+ CONFIG_PARTITION_TABLE_OFFSET=0x8000
+ CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y
+ CONFIG_HTTPD_WS_SUPPORT=y
+diff --git a/tools/cmake/pack_esphub_assets.py b/tools/cmake/pack_esphub_assets.py
+new file mode 100644
+index 0000000..e65ab7e
+--- /dev/null
++++ b/tools/cmake/pack_esphub_assets.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++"""Pack Mosaico-Claw /system and ui_apps assets into one gzip-compressed bundle for EspHub OTA."""
++
++import argparse
++import gzip
++import hashlib
++import io
++from pathlib import Path
++import struct
++
++MAGIC = b"EHMA"
++
++
++def collect_files(root: Path, prefix: str) -> list[tuple[str, Path]]:
++    entries: list[tuple[str, Path]] = []
++    if not root.is_dir():
++        return entries
++    for path in sorted(root.rglob("*")):
++        if not path.is_file():
++            continue
++        rel = path.relative_to(root).as_posix()
++        arcname = f"{prefix}/{rel}" if prefix else rel
++        entries.append((arcname, path))
++    return entries
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--system-dir", type=Path, required=True)
++    parser.add_argument("--ui-apps-dir", type=Path, required=True)
++    parser.add_argument("--output", type=Path, required=True)
++    args = parser.parse_args()
++
++    files = collect_files(args.system_dir, "") + collect_files(args.ui_apps_dir, "_ui_apps")
++    if not files:
++        raise SystemExit("pack_esphub_assets: no asset files found")
++
++    payload = io.BytesIO()
++    for arcname, path in files:
++        name_bytes = arcname.encode("utf-8")
++        data = path.read_bytes()
++        if len(name_bytes) == 0 or len(name_bytes) > 65535:
++            raise SystemExit(f"pack_esphub_assets: invalid path length: {arcname!r}")
++        payload.write(struct.pack("<HI", len(name_bytes), len(data)))
++        payload.write(name_bytes)
++        payload.write(data)
++    payload.write(struct.pack("<HI", 0, 0))
++
++    raw = payload.getvalue()
++    digest = hashlib.sha256(raw).digest()
++    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
++
++    args.output.parent.mkdir(parents=True, exist_ok=True)
++    args.output.write_bytes(MAGIC + digest + compressed)
++    print(
++        f"esphub: packed {len(files)} files: {len(raw)} bytes raw -> "
++        f"{len(compressed) + 36} bytes bundled (sha256 {digest.hex()[:12]})",
++        flush=True,
++    )
++
++
++if __name__ == "__main__":
++    main()

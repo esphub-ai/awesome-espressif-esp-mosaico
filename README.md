@@ -9,6 +9,7 @@ Every project links `eh_agent` at the tag pinned in `sdk.version` and publishes 
 | Project | Description | EspHub Project ID |
 |---|---|---|
 | [`hello-world`](projects/hello-world) | Display Hello World and update a counter on touch using GSP | `e0880e56-54cf-4b0c-9bd8-2a79a4b710af` |
+| [`mosaico-claw`](projects/mosaico-claw) | Run the ESP-Mosaico factory firmware with Mosaic touch UI, ESP-Claw AI agent runtime, camera, album, weather, and Bluetooth audio | `2d561bf8-84ec-40b9-99bc-811330d8b8d1` |
 | [`camera-lcd-preview`](projects/camera-lcd-preview) | Preview the camera module on the LCD | `8c69f33f-6bd7-4f51-84af-7baee22b5a0c` |
 | [`camera-photo-app`](projects/camera-photo-app) | Capture, browse, and manage photos with the camera and touch LCD | `2d20ef98-8d52-4814-9294-d271628ca933` |
 | [`usb-extend-screen`](projects/usb-extend-screen) | Use the LCD as an extended USB screen with touch and audio | `b3cb79a8-4bf2-487f-a60d-da797bfb47bd` |

@@ -1,0 +1,11 @@
+{
+  "repository": "esp-mosaico/esp-mosaico-claw",
+  "ref": "1074bac0b11b23c27d2b9953c7205b57122d62be",
+  "project": ".",
+  "submodules": true,
+  "pip_requirements": "requirements.txt",
+  "bmgr": {
+    "config": "./boards",
+    "board": "esp_mosaico"
+  }
+}
