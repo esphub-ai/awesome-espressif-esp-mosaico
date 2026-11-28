@@ -5,6 +5,18 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/aurora.png"
+    },
+    {
+      "file": "images/sunrise.png"
+    }
+  ],
   "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/living_worlds",
   "tags": [],
   "author_id": "espressif"

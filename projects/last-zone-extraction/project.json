@@ -5,6 +5,18 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/menu.png"
+    },
+    {
+      "file": "images/mission.png"
+    }
+  ],
   "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/last_zone_extraction",
   "tags": [],
   "author_id": "espressif"
