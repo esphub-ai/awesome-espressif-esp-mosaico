@@ -50,19 +50,11 @@ function makeFakeWebp(payload = "demo") {
 test("repository passes full manifest and build-source validation", async () => {
   const { sdk, projects } = await validateRepo();
   assert.match(sdk.tag, /^v\d+\.\d+\.\d+/);
-  assert.equal(projects.length, 16);
+  assert.equal(projects.length, 8);
   const bySlug = new Map(projects.map((p) => [p.slug, p]));
   const expectedKinds = {
     "hello-world": "local-project",
-    "ai-model-gallery": "upstream-patch",
-    "camera-lcd-preview": "upstream-patch",
-    "camera-photo-app": "upstream-patch",
-    "gmf-audio-player": "upstream-patch",
     "mosaico-claw": "upstream-patch",
-    "usb-extend-screen": "upstream-patch",
-    "voice-tts": "upstream-patch",
-    "voice-wake-cmd": "upstream-patch",
-    "wifi-http-cam": "upstream-patch",
     "last-zone-extraction": "raylib-registry",
     "living-worlds": "raylib-registry",
     "neon-rift-rally": "raylib-registry",
