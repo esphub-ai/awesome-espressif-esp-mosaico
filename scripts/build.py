@@ -320,21 +320,19 @@ def build_project(
                 [sys.executable, "-m", "pip", "install", "--quiet", "-r", str(project / pip_req)],
                 check=True,
             )
+        append_mosaico_esphub_sdkconfig(project / "sdkconfig.defaults", board["flash_mb"], partitions)
         bmgr = upstream.get("bmgr")
         if bmgr:
+            options = [
+                f"-DPROJECT_VER={version}",
+                f"-DEH_AGENT_DIR={eh_agent_dir}",
+            ]
             subprocess.run(
-                ["idf.py", "-C", str(project), "-B", str(build_dir), "bmgr", "-c", bmgr["config"], "-b", bmgr["board"]],
+                ["idf.py", "-C", str(project), "-B", str(build_dir), *options, "bmgr", "-c", bmgr["config"], "-b", bmgr["board"]],
                 cwd=str(project),
                 env=env,
                 check=True,
             )
-            stale_sdkconfig = project / "sdkconfig"
-            if stale_sdkconfig.is_file():
-                stale_sdkconfig.unlink()
-        append_mosaico_esphub_sdkconfig(project / "sdkconfig.defaults", board["flash_mb"], partitions)
-        target_defaults = project / f"sdkconfig.defaults.{board['soc']}"
-        if target_defaults.is_file():
-            append_mosaico_esphub_sdkconfig(target_defaults, board["flash_mb"], partitions)
     elif (local_project / "CMakeLists.txt").is_file():
         project = work / "project"
         shutil.copytree(local_project, project)
