@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 280f8da..ab2daf1 100644
+index 280f8da..846ac49 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -19,15 +19,19 @@ if(ESP_MOSAICO_BUILD_PROFILE)
+@@ -19,19 +19,26 @@ if(ESP_MOSAICO_BUILD_PROFILE)
      include("${ESP_MOSAICO_BUILD_PROFILE_PATH}")
  endif()
  
@@ -24,7 +24,14 @@ index 280f8da..ab2daf1 100644
  include($ENV{IDF_PATH}/tools/cmake/project.cmake)
  
  project(Mosaico-Claw VERSION 0.8.1)
-@@ -98,7 +102,7 @@ add_custom_target(edge_agent_prepare_system_fs_image ALL
+ 
++idf_build_set_property(COMPILE_OPTIONS "-Wno-error=format-truncation" APPEND)
++idf_build_set_property(COMPILE_OPTIONS "-Wno-error=stringop-truncation" APPEND)
++
+ if(COMMAND esp_mosaico_build_profile_finalize)
+     esp_mosaico_build_profile_finalize()
+ endif()
+@@ -98,7 +105,7 @@ add_custom_target(edge_agent_prepare_system_fs_image ALL
      VERBATIM
  )
  
@@ -33,7 +40,7 @@ index 280f8da..ab2daf1 100644
  
  # Skill / Lua resources are baked into the read-only system partition so DATA
  # recovery does not depend on a writable copy surviving.
-@@ -117,3 +121,23 @@ add_dependencies(skill_builder_sync_skills edge_agent_prepare_system_fs_image)
+@@ -117,3 +124,23 @@ add_dependencies(skill_builder_sync_skills edge_agent_prepare_system_fs_image)
  add_dependencies(lua_module_builder_sync_builtin_scripts edge_agent_prepare_system_fs_image)
  add_dependencies(lua_module_builder_sync_docs edge_agent_prepare_system_fs_image)
  add_dependencies(littlefs_system_bin edge_agent_prepare_system_fs_image)
@@ -83,10 +90,10 @@ index 6f1d097..00ac8a3 100644
  CONFIG_ESP_IRIS_USB_CONSOLE_HOST_WAIT_MS=0
  # Claw accepts an installed image at its own startup boundary.
 diff --git a/components/mosaic_ui/CMakeLists.txt b/components/mosaic_ui/CMakeLists.txt
-index 8129924..53d012d 100644
+index 8129924..83ebcfe 100644
 --- a/components/mosaic_ui/CMakeLists.txt
 +++ b/components/mosaic_ui/CMakeLists.txt
-@@ -123,14 +123,4 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+@@ -123,14 +123,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
  
      add_custom_target(mosaic_ui_stage_assets DEPENDS ${UI_STAGED_FILES})
      add_dependencies(${COMPONENT_LIB} mosaic_ui_stage_assets)
@@ -101,6 +108,8 @@ index 8129924..53d012d 100644
 -        DEPENDS mosaic_ui_stage_assets
 -    )
  endif()
++
++target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
 diff --git a/components/mosaic_ui/core/mosaic_esp_platform.c b/components/mosaic_ui/core/mosaic_esp_platform.c
 index e1fa82d..01fcd09 100644
 --- a/components/mosaic_ui/core/mosaic_esp_platform.c
