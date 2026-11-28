@@ -77,6 +77,20 @@ test("repository passes full manifest and build-source validation", async () => 
     assert.deepEqual(project.boards, ["espressif/esp-mosaico"]);
     assert.equal(project.repo_path, `projects/${slug}`);
   }
+  const mosaicoClaw = bySlug.get("mosaico-claw");
+  assert.equal(mosaicoClaw.partitions.app_slot_size, 7602176);
+  assert.deepEqual(
+    mosaicoClaw.partitions.partitions.map((p) => ({
+      label: p.label,
+      subtype: p.subtype,
+      size: p.size,
+      image: p.image,
+    })),
+    [
+      { label: "ui_apps", subtype: 0x41, size: 3276800, image: true },
+      { label: "system", subtype: 0x83, size: 3072000, image: true },
+    ],
+  );
 });
 
 test("detectImageContentType checks magic headers and extensions", () => {
@@ -288,6 +302,17 @@ test("syncProjectMetadata and publishReleaseDir exercise /v1/uploads, R2 PUT, PU
       assert.equal(uploaded.contentType, "application/octet-stream");
       assert.equal(uploaded.bytes.length, parsed.app.size);
       assert.equal(sha256(uploaded.bytes), parsed.app.sha256);
+      if (parsed.partitions) {
+        for (const part of parsed.partitions) {
+          if (part.upload_id) {
+            const pUp = staged.get(part.upload_id);
+            assert.ok(pUp, `missing staged upload for partition ${part.label}`);
+            assert.equal(pUp.contentType, "application/octet-stream");
+            assert.equal(pUp.bytes.length, part.image_size);
+            assert.equal(sha256(pUp.bytes), part.sha256);
+          }
+        }
+      }
       res.statusCode = 201;
       res.end(
         JSON.stringify({
@@ -295,6 +320,8 @@ test("syncProjectMetadata and publishReleaseDir exercise /v1/uploads, R2 PUT, PU
           board_id: parsed.board_id,
           version: parsed.version,
           promoted: parsed.promote,
+          app_slot_size: parsed.app_slot_size ?? null,
+          partitions: parsed.partitions ?? [],
         }),
       );
       return;
@@ -384,6 +411,66 @@ test("syncProjectMetadata and publishReleaseDir exercise /v1/uploads, R2 PUT, PU
     assert.equal(release.status, 201);
     assert.equal(release.body.version, "0.1.0");
     assert.equal(release.body.promoted, true);
+
+    // Also test publishing a release with custom app_slot_size and raw partition images
+    const distPartDir = join(work, "dist-partitions");
+    await mkdir(join(distPartDir, "partitions"), { recursive: true });
+    const uiBytes = Buffer.alloc(1024, 0xaa);
+    const sysBytes = Buffer.alloc(2048, 0xbb);
+    await writeFile(join(distPartDir, "app.bin"), appBytes);
+    await writeFile(join(distPartDir, "partitions", "ui_apps.bin"), uiBytes);
+    await writeFile(join(distPartDir, "partitions", "system.bin"), sysBytes);
+    await writeFile(
+      join(distPartDir, "build.json"),
+      JSON.stringify({
+        project_slug: "mosaico-claw",
+        project_id: projectId,
+        board_id: "espressif/esp-mosaico",
+        soc: "esp32s31",
+        version: "0.2.0",
+        sdk_version: "8.2.0",
+        idf_version: "6.2-dev",
+        source_revision: "f".repeat(40),
+        app_slot_size: 7602176,
+        app: {
+          file: "app.bin",
+          size: appBytes.length,
+          sha256: sha256(appBytes),
+          elf_sha256: "12".repeat(32),
+        },
+        partitions: [
+          {
+            label: "ui_apps",
+            type: 1,
+            subtype: 0x41,
+            size: 3276800,
+            file: "partitions/ui_apps.bin",
+            image_size: uiBytes.length,
+            sha256: sha256(uiBytes),
+          },
+          {
+            label: "system",
+            type: 1,
+            subtype: 0x83,
+            size: 3072000,
+            file: "partitions/system.bin",
+            image_size: sysBytes.length,
+            sha256: sha256(sysBytes),
+          },
+        ],
+      }),
+    );
+    const partRelease = await publishReleaseDir({
+      dir: distPartDir,
+      apiUrl,
+      apiKey: "ak_test_personal_key",
+      promote: true,
+    });
+    assert.equal(partRelease.status, 201);
+    assert.equal(partRelease.body.app_slot_size, 7602176);
+    assert.equal(partRelease.body.partitions.length, 2);
+    assert.equal(partRelease.body.partitions[0].label, "ui_apps");
+    assert.equal(partRelease.body.partitions[1].label, "system");
 
     // Also test registerMissingProjects on a temporary repo root
     const tmpRepo = join(work, "repo");

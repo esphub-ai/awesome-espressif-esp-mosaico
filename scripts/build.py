@@ -49,6 +49,22 @@ ESP_IMAGE_HEADER_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC_WORD = 0xABCD5432
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 SDK_VERSION_RE = re.compile(r'^#define\s+EH_SDK_VERSION\s+"([^"]+)"', re.M)
+PARTITION_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,15}$")
+
+DATA_SUBTYPES = {
+    "ota": 0x00,
+    "phy": 0x01,
+    "nvs": 0x02,
+    "coredump": 0x03,
+    "nvs_keys": 0x04,
+    "efuse": 0x05,
+    "undefined": 0x06,
+    "esphttpd": 0x80,
+    "fat": 0x81,
+    "spiffs": 0x82,
+    "littlefs": 0x83,
+}
+DATA_SUBTYPE_NAMES = {value: name for name, value in DATA_SUBTYPES.items()}
 
 RAYLIB_PIP_PACKAGES = (
     "esp-bmgr-assist==0.8.4",
@@ -113,7 +129,26 @@ def prepare_eh_agent(sdk_tag: str, root: Path) -> Path:
     return checkout(root, {"repository": "esphub-ai/esphub-sdk", "ref": sdk_tag}, name="eh_agent")
 
 
-def build_partitions(flash_mb: int, app_size_bytes: int | None, work: Path) -> tuple[Path, int]:
+def parse_data_subtype(value) -> tuple[int, str]:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 0xFE:
+        return value, DATA_SUBTYPE_NAMES.get(value, f"0x{value:02x}")
+    if isinstance(value, str):
+        trimmed = value.strip().lower()
+        if trimmed in DATA_SUBTYPES:
+            return DATA_SUBTYPES[trimmed], trimmed
+        if re.match(r"^0x[0-9a-f]{1,2}$", trimmed):
+            parsed = int(trimmed, 16)
+            if 0 <= parsed <= 0xFE:
+                return parsed, f"0x{parsed:02x}"
+    raise ValueError(f"Unsupported data partition subtype: {value!r}")
+
+
+def build_partitions(
+    flash_mb: int,
+    app_size_bytes: int | None,
+    custom_layout: dict | None,
+    work: Path,
+) -> tuple[Path, int, list[dict]]:
     source = PARTITIONS_DIR / f"{flash_mb}mb.csv"
     with source.open(encoding="utf-8") as handle:
         rows = [
@@ -124,11 +159,59 @@ def build_partitions(flash_mb: int, app_size_bytes: int | None, work: Path) -> t
             )
             if row
         ]
-    app_row = next((row for row in rows if row[0] == "app"), None)
-    if app_row is None:
+    app_index = next((idx for idx, row in enumerate(rows) if row[0] == "app"), None)
+    if app_index is None:
         raise ValueError(f"Missing app partition in {source}")
+
+    if custom_layout is not None:
+        prefix = rows[:app_index]
+        reserved = {row[0] for row in prefix} | {"app"}
+        tail_offset = int(rows[app_index][3], 0)
+        flash_bytes = flash_mb * 1024 * 1024
+        app_slot = app_size_bytes if app_size_bytes is not None else custom_layout["app_slot_size"]
+        if not isinstance(app_slot, int) or app_slot <= 0 or app_slot % 65536:
+            raise ValueError("Custom app_slot_size must be a positive multiple of 65536")
+        out_rows = [list(row) for row in prefix]
+        out_rows.append(["app", "app", "ota_2", hex(tail_offset), hex(app_slot)])
+        cursor = tail_offset + app_slot
+        resolved_tail: list[dict] = []
+        seen = set(reserved)
+        for entry in custom_layout.get("partitions", []):
+            label = entry["label"]
+            if not isinstance(label, str) or not PARTITION_LABEL_RE.match(label) or label in seen:
+                raise ValueError(f"Invalid or duplicate custom partition label: {label!r}")
+            seen.add(label)
+            size = entry["size"]
+            if not isinstance(size, int) or size < 4096 or size % 4096:
+                raise ValueError(f"Custom partition {label!r} size must be a positive multiple of 4096")
+            subtype_int, subtype_csv = parse_data_subtype(entry["subtype"])
+            if cursor + size > flash_bytes:
+                raise ValueError(
+                    f"Custom partition layout exceeds {flash_mb} MiB flash at {label!r} "
+                    f"({cursor + size} > {flash_bytes})"
+                )
+            out_rows.append([label, "data", subtype_csv, hex(cursor), hex(size)])
+            resolved_tail.append(
+                {
+                    "label": label,
+                    "type": 1,
+                    "subtype": subtype_int,
+                    "offset": cursor,
+                    "size": size,
+                    "image": bool(entry.get("image", False)),
+                }
+            )
+            cursor += size
+        if cursor > flash_bytes:
+            raise ValueError(f"Custom partition layout exceeds {flash_mb} MiB flash")
+        output = work / "partitions.csv"
+        with output.open("w", newline="", encoding="utf-8") as table:
+            csv.writer(table, lineterminator="\n").writerows(out_rows)
+        return output, app_slot, resolved_tail
+
+    app_row = rows[app_index]
     if app_size_bytes is None:
-        return source, int(app_row[4], 0)
+        return source, int(app_row[4], 0), []
 
     app, data = rows[-2:]
     if app[0] != "app" or data[0] != "data":
@@ -141,7 +224,7 @@ def build_partitions(flash_mb: int, app_size_bytes: int | None, work: Path) -> t
     output = work / "partitions.csv"
     with output.open("w", newline="", encoding="utf-8") as table:
         csv.writer(table, lineterminator="\n").writerows(rows)
-    return output, app_size_bytes
+    return output, app_size_bytes, []
 
 
 def inspect_app_image(image: bytes, expected_soc: str, max_app_bytes: int) -> dict:
@@ -263,7 +346,15 @@ def build_project(
     if board_id not in manifest.get("boards", []):
         raise SystemExit(f"Project {slug!r} does not declare support for board {board_id!r}")
 
-    partitions, max_app_bytes = build_partitions(board["flash_mb"], app_size_bytes, work)
+    partitions_file = project_dir / "partitions.json"
+    custom_layout = (
+        json.loads(partitions_file.read_text(encoding="utf-8"))
+        if partitions_file.is_file()
+        else None
+    )
+    partitions, max_app_bytes, tail_partitions = build_partitions(
+        board["flash_mb"], app_size_bytes, custom_layout, work
+    )
     env = dict(
         os.environ,
         IDF_TARGET=board["soc"],
@@ -346,8 +437,9 @@ def build_project(
     else:
         raise SystemExit(f"{slug}: unrecognized ESP-Mosaico project layout")
 
+    idf_target = "build" if any(part["image"] for part in tail_partitions) else "app"
     subprocess.run(
-        ["idf.py", "-C", str(project), "-B", str(build_dir), *options, "app"],
+        ["idf.py", "-C", str(project), "-B", str(build_dir), *options, idf_target],
         env=env,
         check=True,
     )
@@ -363,6 +455,44 @@ def build_project(
     (target_dir / "app.sha256").write_text(f"{info['sha256']}  app.bin\n", encoding="utf-8")
     if upstream_root is not None:
         write_mosaico_notices(target_dir / "notices.zip", project, upstream_root, description)
+
+    descriptor_partitions: list[dict] = []
+    if custom_layout is not None:
+        flash_files_by_offset: dict[int, str] = {}
+        flasher_args_path = build_dir / "flasher_args.json"
+        if flasher_args_path.is_file():
+            flasher_args = json.loads(flasher_args_path.read_text(encoding="utf-8"))
+            for raw_offset, rel_file in flasher_args.get("flash_files", {}).items():
+                flash_files_by_offset[int(raw_offset, 0)] = rel_file
+
+        for part in tail_partitions:
+            entry: dict = {
+                "label": part["label"],
+                "type": part["type"],
+                "subtype": part["subtype"],
+                "size": part["size"],
+            }
+            if part["image"]:
+                rel = flash_files_by_offset.get(part["offset"], f"{part['label']}.bin")
+                part_src = build_dir / rel
+                if not part_src.is_file():
+                    raise SystemExit(
+                        f"{slug}: expected partition image for {part['label']!r} at {part_src}"
+                    )
+                part_bytes = part_src.read_bytes()
+                if not part_bytes or len(part_bytes) > part["size"]:
+                    raise SystemExit(
+                        f"{slug}: partition {part['label']!r} image size {len(part_bytes)} "
+                        f"exceeds partition size {part['size']}"
+                    )
+                part_dir = target_dir / "partitions"
+                part_dir.mkdir(parents=True, exist_ok=True)
+                part_rel = f"partitions/{part['label']}.bin"
+                (target_dir / part_rel).write_bytes(part_bytes)
+                entry["file"] = part_rel
+                entry["image_size"] = len(part_bytes)
+                entry["sha256"] = hashlib.sha256(part_bytes).hexdigest()
+            descriptor_partitions.append(entry)
 
     descriptor = {
         "project_slug": slug,
@@ -380,10 +510,18 @@ def build_project(
             "elf_sha256": info["elf_sha256"],
         },
     }
+    if custom_layout is not None:
+        descriptor["app_slot_size"] = max_app_bytes
+        descriptor["partitions"] = descriptor_partitions
     (target_dir / "build.json").write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf-8")
+    part_summary = (
+        f", partitions=[{', '.join(p['label'] for p in descriptor_partitions)}]"
+        if descriptor_partitions
+        else ""
+    )
     print(
         f"Built {slug} ({board_id}) v{version}: {info['size']} bytes, "
-        f"SDK {sdk_version}, IDF {info['idf_version']}, sha256 {info['sha256'][:12]}",
+        f"SDK {sdk_version}, IDF {info['idf_version']}, sha256 {info['sha256'][:12]}{part_summary}",
         flush=True,
     )
     return target_dir
