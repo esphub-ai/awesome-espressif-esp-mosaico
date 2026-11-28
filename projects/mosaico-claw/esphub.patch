@@ -102,7 +102,7 @@ index 97540be..926122c 100644
      s_ap_netif = esp_netif_create_default_wifi_ap();
      ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 912045d..7691bd4 100644
+index 912045d..4f28e0f 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -2,6 +2,7 @@ idf_component_register(
@@ -113,6 +113,14 @@ index 912045d..7691bd4 100644
          app_update
          app_settings_service
          app_system_config
+@@ -12,7 +13,6 @@ idf_component_register(
+         esp_app_format
+         esp_hw_support
+         esp_iris
+-        esp_mosaico_app_recovery
+         esp_lcd_touch_mux
+         esp_wifi
+         gen_bmgr_codes
 diff --git a/main/app_recovery.c b/main/app_recovery.c
 index b9899a2..cea2a66 100644
 --- a/main/app_recovery.c
@@ -138,8 +146,21 @@ index b9899a2..cea2a66 100644
 +    }
 +    return ESP_OK;
  }
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index faedfd6..79d2409 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -10,8 +10,6 @@ dependencies:
+   esp_mosaico_boot:
+     path: ../third-party/esp-mosaico-utils/esp-mosaico-vibe-mode/components/esp_mosaico_boot
+ 
+-  esp_mosaico_app_recovery:
+-    path: ../third-party/esp-mosaico-utils/esp-mosaico-vibe-mode/components/esp_mosaico_app_recovery
+ 
+   cap_im_ai_create:
+     rules:
 diff --git a/main/main.c b/main/main.c
-index 677e7a2..aff2c9b 100644
+index 677e7a2..32d0035 100644
 --- a/main/main.c
 +++ b/main/main.c
 @@ -3,6 +3,9 @@
@@ -152,7 +173,15 @@ index 677e7a2..aff2c9b 100644
  #include "app_claw.h"
  #include "app_claw_hw_bridge.h"
  #include "app_capabilities.h"
-@@ -701,13 +704,49 @@ static esp_err_t main_wechat_login_mark_persisted(void)
+@@ -12,7 +15,6 @@
+ #include "app_factory_reset.h"
+ #include "app_recovery.h"
+ #include "esp_iris.h"
+-#include "iris_ota_support.h"
+ #include "claw_version.h"
+ #include "claw_paths.h"
+ #include "edge_agent_version.h"
+@@ -701,13 +703,49 @@ static esp_err_t main_wechat_login_mark_persisted(void)
  static esp_err_t init_nvs(void)
  {
      esp_err_t err = nvs_flash_init();
@@ -205,7 +234,7 @@ index 677e7a2..aff2c9b 100644
  static esp_err_t init_timezone(const char *timezone)
  {
      esp_err_t ret = ESP_OK;
-@@ -882,8 +921,6 @@ static esp_err_t main_install_touch_mux(void)
+@@ -882,8 +920,6 @@ static esp_err_t main_install_touch_mux(void)
  
  void app_main(void)
  {
@@ -214,7 +243,7 @@ index 677e7a2..aff2c9b 100644
  #if defined(ESP_MOSAICO_REMOTE_DEBUG) && APP_ENABLE_CLAW_TASKS
      (void)esp_remote_mosaic_adapter_start();
  #endif
-@@ -896,8 +933,8 @@ void app_main(void)
+@@ -896,8 +932,8 @@ void app_main(void)
      ESP_LOGI(TAG, "Edge Agent version: %s", edge_agent_get_version());
      ESP_ERROR_CHECK(app_allocate_runtime_state());
      ESP_ERROR_CHECK(init_nvs());
@@ -225,7 +254,7 @@ index 677e7a2..aff2c9b 100644
      ESP_ERROR_CHECK(app_config_init());
      bool factory_reset_pending = false;
      ESP_ERROR_CHECK(app_factory_reset_is_pending(&factory_reset_pending));
-@@ -907,6 +944,7 @@ void app_main(void)
+@@ -907,6 +943,7 @@ void app_main(void)
          ESP_ERROR_CHECK(app_config_reset_all());
      }
      ESP_ERROR_CHECK(app_config_load(s_config));
