@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 280f8da..6ef3937 100644
+index 280f8da..ab2daf1 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -19,15 +19,19 @@ if(ESP_MOSAICO_BUILD_PROFILE)
@@ -33,28 +33,30 @@ index 280f8da..6ef3937 100644
  
  # Skill / Lua resources are baked into the read-only system partition so DATA
  # recovery does not depend on a writable copy surviving.
-@@ -117,3 +121,21 @@ add_dependencies(skill_builder_sync_skills edge_agent_prepare_system_fs_image)
+@@ -117,3 +121,23 @@ add_dependencies(skill_builder_sync_skills edge_agent_prepare_system_fs_image)
  add_dependencies(lua_module_builder_sync_builtin_scripts edge_agent_prepare_system_fs_image)
  add_dependencies(lua_module_builder_sync_docs edge_agent_prepare_system_fs_image)
  add_dependencies(littlefs_system_bin edge_agent_prepare_system_fs_image)
 +
 +set(ESPHUB_ASSETS_GZ "${CMAKE_BINARY_DIR}/esphub_assets.bin.gz")
++set(ESPHUB_ASSETS_S "${CMAKE_BINARY_DIR}/esphub_assets.S")
 +set(ESPHUB_UI_ASSETS_DIR "${CMAKE_BINARY_DIR}/esp-idf/mosaic_ui/ui_apps")
 +add_custom_command(
-+    OUTPUT "${ESPHUB_ASSETS_GZ}"
++    OUTPUT "${ESPHUB_ASSETS_GZ}" "${ESPHUB_ASSETS_S}"
 +    COMMAND ${CMAKE_COMMAND} -E env python3
 +            "${CMAKE_SOURCE_DIR}/tools/cmake/pack_esphub_assets.py"
 +            --system-dir "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}"
 +            --ui-apps-dir "${ESPHUB_UI_ASSETS_DIR}"
 +            --output "${ESPHUB_ASSETS_GZ}"
++            --asm-output "${ESPHUB_ASSETS_S}"
 +    DEPENDS littlefs_system_bin mosaic_ui_stage_assets
 +    COMMENT "esphub: packing compressed system + ui_apps assets"
 +    VERBATIM
 +)
-+add_custom_target(esphub_pack_assets DEPENDS "${ESPHUB_ASSETS_GZ}")
++add_library(esphub_assets STATIC "${ESPHUB_ASSETS_S}")
++set_source_files_properties("${ESPHUB_ASSETS_S}" PROPERTIES GENERATED TRUE LANGUAGE ASM)
 +idf_component_get_property(ESPHUB_MAIN_LIB main COMPONENT_LIB)
-+target_add_binary_data(${ESPHUB_MAIN_LIB} "${ESPHUB_ASSETS_GZ}" BINARY DEPENDS "${ESPHUB_ASSETS_GZ}")
-+add_dependencies(${ESPHUB_MAIN_LIB} esphub_pack_assets)
++target_link_libraries(${ESPHUB_MAIN_LIB} PRIVATE esphub_assets)
 diff --git a/boards/esp_mosaico/sdkconfig.defaults.board b/boards/esp_mosaico/sdkconfig.defaults.board
 index 6f1d097..838bd19 100644
 --- a/boards/esp_mosaico/sdkconfig.defaults.board
@@ -745,10 +747,10 @@ index 27373ea..7861294 100644
  CONFIG_HTTPD_WS_SUPPORT=y
 diff --git a/tools/cmake/pack_esphub_assets.py b/tools/cmake/pack_esphub_assets.py
 new file mode 100644
-index 0000000..e65ab7e
+index 0000000..a3f09ad
 --- /dev/null
 +++ b/tools/cmake/pack_esphub_assets.py
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,77 @@
 +#!/usr/bin/env python3
 +"""Pack Mosaico-Claw /system and ui_apps assets into one gzip-compressed bundle for EspHub OTA."""
 +
@@ -780,6 +782,7 @@ index 0000000..e65ab7e
 +    parser.add_argument("--system-dir", type=Path, required=True)
 +    parser.add_argument("--ui-apps-dir", type=Path, required=True)
 +    parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--asm-output", type=Path)
 +    args = parser.parse_args()
 +
 +    files = collect_files(args.system_dir, "") + collect_files(args.ui_apps_dir, "_ui_apps")
@@ -803,6 +806,19 @@ index 0000000..e65ab7e
 +
 +    args.output.parent.mkdir(parents=True, exist_ok=True)
 +    args.output.write_bytes(MAGIC + digest + compressed)
++    if args.asm_output is not None:
++        args.asm_output.parent.mkdir(parents=True, exist_ok=True)
++        resolved = args.output.resolve().as_posix()
++        args.asm_output.write_text(
++            '.section .rodata, "a"\n'
++            ".balign 4\n"
++            ".global _binary_esphub_assets_bin_gz_start\n"
++            ".global _binary_esphub_assets_bin_gz_end\n"
++            "_binary_esphub_assets_bin_gz_start:\n"
++            f'.incbin "{resolved}"\n'
++            "_binary_esphub_assets_bin_gz_end:\n",
++            encoding="utf-8",
++        )
 +    print(
 +        f"esphub: packed {len(files)} files: {len(raw)} bytes raw -> "
 +        f"{len(compressed) + 36} bytes bundled (sha256 {digest.hex()[:12]})",
