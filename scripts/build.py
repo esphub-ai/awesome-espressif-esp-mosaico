@@ -328,7 +328,7 @@ def build_project(
                 f"-DEH_AGENT_DIR={eh_agent_dir}",
             ]
             subprocess.run(
-                ["idf.py", "-C", str(project), "-B", str(build_dir), *options, "bmgr", "-c", bmgr["config"], "-b", bmgr["board"]],
+                ["idf.py", "-B", str(build_dir), "bmgr", "-c", bmgr["config"], "-b", bmgr["board"]],
                 cwd=str(project),
                 env=env,
                 check=True,
