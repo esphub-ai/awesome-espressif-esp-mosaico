@@ -65,10 +65,10 @@ index 280f8da..846ac49 100644
 +idf_component_get_property(ESPHUB_MAIN_LIB main COMPONENT_LIB)
 +target_link_libraries(${ESPHUB_MAIN_LIB} PRIVATE esphub_assets)
 diff --git a/boards/esp_mosaico/sdkconfig.defaults.board b/boards/esp_mosaico/sdkconfig.defaults.board
-index 6f1d097..ec2f29c 100644
+index 6f1d097..bb2e093 100644
 --- a/boards/esp_mosaico/sdkconfig.defaults.board
 +++ b/boards/esp_mosaico/sdkconfig.defaults.board
-@@ -1,9 +1,13 @@
+@@ -1,9 +1,14 @@
  CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
  CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
  CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -77,13 +77,14 @@ index 6f1d097..ec2f29c 100644
 +CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
 +# CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE is not set
 +CONFIG_LOG_COLORS=n
++CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
  
  CONFIG_PARTITION_TABLE_CUSTOM=y
 -CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16MB.csv"
  
  CONFIG_SPIRAM=y
  CONFIG_SPIRAM_MODE_OCT=y
-@@ -67,7 +71,7 @@ CONFIG_ESP_IRIS_SYSTEM_INVENTORY=y
+@@ -67,7 +72,7 @@ CONFIG_ESP_IRIS_SYSTEM_INVENTORY=y
  CONFIG_ESP_IRIS_TRANSPORT_USB=y
  # CONFIG_ESP_IRIS_TRANSPORT_TCP is not set
  # Share crash-loop state with Vibe Mode.
@@ -114,7 +115,7 @@ index 8129924..83ebcfe 100644
 +
 +target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
 diff --git a/components/mosaic_ui/core/mosaic_esp_platform.c b/components/mosaic_ui/core/mosaic_esp_platform.c
-index e1fa82d..01fcd09 100644
+index e1fa82d..ec6a910 100644
 --- a/components/mosaic_ui/core/mosaic_esp_platform.c
 +++ b/components/mosaic_ui/core/mosaic_esp_platform.c
 @@ -15,14 +15,14 @@
@@ -182,7 +183,7 @@ index e1fa82d..01fcd09 100644
 -            MOSAIC_UI_ASSETS_PARTITION, esp_err_to_name(err));
 -        return err;
 +    for (size_t i = 0; i < platform->asset_cache_count; ++i) {
-+        free(platform->asset_cache[i].data);
++        heap_caps_free(platform->asset_cache[i].data);
 +        platform->asset_cache[i].data = NULL;
 +        platform->asset_cache[i].size = 0;
 +        platform->asset_cache[i].name[0] = '\0';
@@ -256,8 +257,8 @@ index e1fa82d..01fcd09 100644
 +        fclose(file);
 +        return ESP_ERR_INVALID_SIZE;
 +    }
-+    uint8_t* data = heap_caps_malloc(
-+        (size_t)raw_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    uint8_t* data = heap_caps_aligned_alloc(
++        64, (size_t)raw_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 +    if (data == NULL) {
 +        fclose(file);
 +        printf("mosaic_platform: allocate asset %s (%ld bytes) failed\n",
@@ -267,7 +268,7 @@ index e1fa82d..01fcd09 100644
 +    const size_t read_size = fread(data, 1, (size_t)raw_size, file);
 +    fclose(file);
 +    if (read_size != (size_t)raw_size) {
-+        free(data);
++        heap_caps_free(data);
 +        printf("mosaic_platform: read asset %s failed (%u/%ld)\n",
 +            expected, (unsigned)read_size, raw_size);
 +        return ESP_FAIL;
@@ -345,7 +346,7 @@ index 912045d..f21189e 100644
          app_settings_service
          app_system_config
 diff --git a/main/app_fs.c b/main/app_fs.c
-index 9347877..8d2f261 100644
+index 9347877..5288efd 100644
 --- a/main/app_fs.c
 +++ b/main/app_fs.c
 @@ -5,6 +5,7 @@
@@ -391,7 +392,7 @@ index 9347877..8d2f261 100644
              ESP_LOGI(TAG, "preserving factory reset directory: %s", child);
          } else if (S_ISDIR(st.st_mode)) {
              result = remove_directory_contents(child);
-@@ -334,13 +344,223 @@ static esp_err_t remove_directory_contents(const char *dir_path)
+@@ -334,13 +344,256 @@ static esp_err_t remove_directory_contents(const char *dir_path)
      return result;
  }
  
@@ -429,21 +430,40 @@ index 9347877..8d2f261 100644
 +    return ESP_OK;
 +}
 +
-+static esp_err_t ensure_parent_dirs(const char *full_path)
++static esp_err_t ensure_parent_dirs(const char *base_path, const char *full_path)
 +{
-+    char tmp[APP_FS_RECOVERY_PATH_SIZE];
-+    if (strlcpy(tmp, full_path, sizeof(tmp)) >= sizeof(tmp)) {
++    size_t base_len = strlen(base_path);
++    char *tmp = malloc(APP_FS_RECOVERY_PATH_SIZE);
++    if (!tmp) {
++        return ESP_ERR_NO_MEM;
++    }
++    if (strlcpy(tmp, full_path, APP_FS_RECOVERY_PATH_SIZE) >= APP_FS_RECOVERY_PATH_SIZE) {
++        free(tmp);
 +        return ESP_ERR_INVALID_SIZE;
 +    }
-+    for (char *p = tmp + 1; *p != '\0'; ++p) {
++    if (strncmp(tmp, base_path, base_len) != 0 || tmp[base_len] != '/') {
++        free(tmp);
++        return ESP_ERR_INVALID_ARG;
++    }
++    for (char *p = tmp + base_len + 1; *p != '\0'; ++p) {
 +        if (*p == '/') {
 +            *p = '\0';
-+            if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
++            struct stat st;
++            if (stat(tmp, &st) != 0) {
++                if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
++                    ESP_LOGE(TAG, "mkdir failed: %s (%s)", tmp, strerror(errno));
++                    free(tmp);
++                    return ESP_FAIL;
++                }
++            } else if (!S_ISDIR(st.st_mode)) {
++                ESP_LOGE(TAG, "path exists and is not dir: %s", tmp);
++                free(tmp);
 +                return ESP_FAIL;
 +            }
 +            *p = '/';
 +        }
 +    }
++    free(tmp);
 +    return ESP_OK;
 +}
 +
@@ -494,9 +514,12 @@ index 9347877..8d2f261 100644
 +    ESP_LOGI(TAG, "Extracting embedded EspHub assets (%u bytes compressed)...",
 +             (unsigned)(total - APP_FS_BUNDLE_HEADER_SIZE));
 +    (void)remove_directory_contents(s_system_base_path);
-+    if (mkdir(APP_FS_UI_APPS_BASE_PATH, 0777) != 0 && errno != EEXIST) {
-+        ESP_LOGE(TAG, "Failed to create %s (%s)", APP_FS_UI_APPS_BASE_PATH, strerror(errno));
-+        return ESP_FAIL;
++    struct stat ui_st;
++    if (stat(APP_FS_UI_APPS_BASE_PATH, &ui_st) != 0) {
++        if (mkdir(APP_FS_UI_APPS_BASE_PATH, 0777) != 0 && errno != EEXIST) {
++            ESP_LOGE(TAG, "Failed to create %s (%s)", APP_FS_UI_APPS_BASE_PATH, strerror(errno));
++            return ESP_FAIL;
++        }
 +    }
 +    (void)remove_directory_contents(APP_FS_UI_APPS_BASE_PATH);
 +
@@ -517,7 +540,12 @@ index 9347877..8d2f261 100644
 +    if (!io_buf) {
 +        io_buf = malloc(4096);
 +    }
-+    if (!io_buf) {
++    char *rel_path = malloc(192);
++    char *full_path = malloc(APP_FS_RECOVERY_PATH_SIZE);
++    if (!io_buf || !rel_path || !full_path) {
++        free(io_buf);
++        free(rel_path);
++        free(full_path);
 +        gzip_miniz_deinit(gzip);
 +        return ESP_ERR_NO_MEM;
 +    }
@@ -540,27 +568,28 @@ index 9347877..8d2f261 100644
 +            err = ESP_ERR_INVALID_SIZE;
 +            break;
 +        }
-+        char rel_path[192];
 +        err = gzip_read_exact(gzip, (uint8_t *)rel_path, path_len);
 +        if (err != ESP_OK) {
 +            break;
 +        }
 +        rel_path[path_len] = '\0';
 +
-+        char full_path[APP_FS_RECOVERY_PATH_SIZE];
++        const char *target_base;
 +        int written;
 +        if (strncmp(rel_path, "_ui_apps/", 9) == 0) {
-+            written = snprintf(full_path, sizeof(full_path), "%s/%s",
++            target_base = APP_FS_UI_APPS_BASE_PATH;
++            written = snprintf(full_path, APP_FS_RECOVERY_PATH_SIZE, "%s/%s",
 +                               APP_FS_UI_APPS_BASE_PATH, rel_path + 9);
 +        } else {
-+            written = snprintf(full_path, sizeof(full_path), "%s/%s",
++            target_base = s_system_base_path;
++            written = snprintf(full_path, APP_FS_RECOVERY_PATH_SIZE, "%s/%s",
 +                               s_system_base_path, rel_path);
 +        }
-+        if (written <= 0 || written >= (int)sizeof(full_path)) {
++        if (written <= 0 || written >= APP_FS_RECOVERY_PATH_SIZE) {
 +            err = ESP_ERR_INVALID_SIZE;
 +            break;
 +        }
-+        err = ensure_parent_dirs(full_path);
++        err = ensure_parent_dirs(target_base, full_path);
 +        if (err != ESP_OK) {
 +            break;
 +        }
@@ -592,9 +621,14 @@ index 9347877..8d2f261 100644
 +            break;
 +        }
 +        ++extracted_count;
++        if ((extracted_count & 7U) == 0U) {
++            vTaskDelay(1);
++        }
 +    }
 +
 +    free(io_buf);
++    free(rel_path);
++    free(full_path);
 +    gzip_miniz_deinit(gzip);
 +    ESP_RETURN_ON_ERROR(err, TAG, "Failed to extract embedded EspHub assets");
 +    ESP_RETURN_ON_ERROR(write_bundle_marker(s_system_base_path, digest), TAG,
@@ -617,7 +651,7 @@ index 9347877..8d2f261 100644
          .dont_mount = false,
          .grow_on_mount = false,
      };
-@@ -349,8 +569,9 @@ static esp_err_t app_fs_init_system(void)
+@@ -349,8 +602,9 @@ static esp_err_t app_fs_init_system(void)
      ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount system LittleFS: %s",
                          esp_err_to_name(err));
  
