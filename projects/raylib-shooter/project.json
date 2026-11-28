@@ -5,6 +5,18 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/menu.png"
+    },
+    {
+      "file": "images/combat.png"
+    }
+  ],
   "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/raylib_shooter",
   "tags": [],
   "author_id": "espressif"

@@ -5,6 +5,18 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/tapped.png"
+    },
+    {
+      "file": "images/celebration.png"
+    }
+  ],
   "upstream": "https://github.com/esp-mosaico/esp-mosaico-utils/tree/f58f4f9e5363f908b17a8e1ea8fdf4dd77561ef1/mosaico-tools/templates/hello_world",
   "tags": [
     "example"

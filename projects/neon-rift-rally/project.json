@@ -5,6 +5,18 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/menu.png"
+    },
+    {
+      "file": "images/sunset.png"
+    }
+  ],
   "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/neon_rift_rally",
   "tags": [],
   "author_id": "espressif"
