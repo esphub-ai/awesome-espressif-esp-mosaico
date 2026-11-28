@@ -5,5 +5,7 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
-  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/last_zone_extraction"
+  "upstream": "https://components.espressif.com/components/espressif2022/raylib-lite-engine/versions/0.1.1/examples/last_zone_extraction",
+  "tags": [],
+  "author_id": "espressif"
 }

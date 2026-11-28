@@ -235,6 +235,9 @@ export async function syncProjectMetadata({
     description: project.description,
     repo_url: repoUrl,
     repo_path: project.repo_path,
+    ...(project.upstream !== undefined ? { upstream_url: project.upstream } : {}),
+    ...(project.tags !== undefined ? { tags: project.tags } : {}),
+    ...(project.author_id !== undefined ? { author_id: project.author_id } : {}),
   };
 
   if (project.images !== undefined) {
@@ -371,6 +374,9 @@ export async function registerMissingProjects({
         description: project.description,
         repo_url: repoUrl,
         repo_path: project.repo_path,
+        ...(project.upstream !== undefined ? { upstream_url: project.upstream } : {}),
+        ...(project.tags !== undefined ? { tags: project.tags } : {}),
+        ...(project.author_id !== undefined ? { author_id: project.author_id } : {}),
       }),
     });
     if (!response.ok) {
