@@ -5,5 +5,7 @@
   "boards": [
     "espressif/esp-mosaico"
   ],
-  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/ai_model_gallery"
+  "upstream": "https://github.com/esp-mosaico/esp-mosaico-bsp/tree/dbb7509e1be19c35fd091e6a81ac52826a8c58d6/examples/ai_model_gallery",
+  "tags": [],
+  "author_id": "espressif"
 }

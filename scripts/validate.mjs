@@ -26,6 +26,8 @@ const allowedManifestKeys = new Set([
   "boards",
   "images",
   "upstream",
+  "tags",
+  "author_id",
 ]);
 const allowedImageEntryKeys = new Set(["file", "is_cover"]);
 const maxProjectImages = 10;
@@ -285,6 +287,31 @@ export async function loadProject(slug, { root = repoRoot, allowMissingId = fals
     }
   }
 
+  let tags;
+  if (raw.tags !== undefined) {
+    if (!Array.isArray(raw.tags) || raw.tags.length > 10) {
+      throw Error(`${slug}: Invalid tags`);
+    }
+    tags = [];
+    for (const tag of raw.tags) {
+      if (typeof tag !== "string" || !slugPattern.test(tag) || tag.length > 32) {
+        throw Error(`${slug}: Invalid tag ${JSON.stringify(tag)}`);
+      }
+      if (!tags.includes(tag)) tags.push(tag);
+    }
+  }
+
+  let author_id;
+  if (raw.author_id !== undefined) {
+    if (
+      raw.author_id !== null &&
+      (typeof raw.author_id !== "string" || !slugPattern.test(raw.author_id) || raw.author_id.length > 64)
+    ) {
+      throw Error(`${slug}: Invalid author_id`);
+    }
+    author_id = raw.author_id;
+  }
+
   return {
     slug,
     dir,
@@ -295,6 +322,8 @@ export async function loadProject(slug, { root = repoRoot, allowMissingId = fals
     description,
     boards: [...raw.boards],
     upstream: raw.upstream ?? null,
+    ...(tags !== undefined ? { tags } : {}),
+    ...(author_id !== undefined ? { author_id } : {}),
     images,
   };
 }
