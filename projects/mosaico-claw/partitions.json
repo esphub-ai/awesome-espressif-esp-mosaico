@@ -1,0 +1,19 @@
+{
+  "app_slot_size": 7602176,
+  "partitions": [
+    {
+      "label": "ui_apps",
+      "type": "data",
+      "subtype": "0x41",
+      "size": 3276800,
+      "image": true
+    },
+    {
+      "label": "system",
+      "type": "data",
+      "subtype": "littlefs",
+      "size": 3072000,
+      "image": true
+    }
+  ]
+}

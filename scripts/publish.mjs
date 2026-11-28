@@ -10,6 +10,8 @@ import {
   boardIdPattern,
   defaultRepoUrl,
   loadProject,
+  parseDataSubtype,
+  partitionLabelPattern,
   repoRoot,
   uuidPattern,
   validateRepo,
@@ -98,12 +100,22 @@ export function parseAppImageHeader(bytes) {
   return { chipId, version, projectName, idfVersion, elfSha256 };
 }
 
-export function validateReleaseBuild(descriptor, appBytes) {
+export function validateReleaseBuild(descriptor, appBytes, partitionBytesByLabel = new Map()) {
   if (!descriptor || typeof descriptor !== "object") {
     throw Error("Missing build descriptor");
   }
-  const { project_id, board_id, soc, version, sdk_version, idf_version, source_revision, app } =
-    descriptor;
+  const {
+    project_id,
+    board_id,
+    soc,
+    version,
+    sdk_version,
+    idf_version,
+    source_revision,
+    app,
+    app_slot_size,
+    partitions,
+  } = descriptor;
   if (typeof project_id !== "string" || !uuidPattern.test(project_id)) {
     throw Error(`Invalid project_id in build.json: ${JSON.stringify(project_id)}`);
   }
@@ -147,6 +159,71 @@ export function validateReleaseBuild(descriptor, appBytes) {
     throw Error("app.elf_sha256 does not match app.bin header");
   }
 
+  let validatedAppSlotSize;
+  if (app_slot_size !== undefined && app_slot_size !== null) {
+    if (
+      !Number.isInteger(app_slot_size) ||
+      app_slot_size < 65536 ||
+      app_slot_size % 65536 !== 0 ||
+      app_slot_size > maxAppBytes
+    ) {
+      throw Error(`Invalid app_slot_size in build.json: ${JSON.stringify(app_slot_size)}`);
+    }
+    if (app_slot_size < appBytes.length) {
+      throw Error("app_slot_size must be at least app.size");
+    }
+    validatedAppSlotSize = app_slot_size;
+  }
+
+  let validatedPartitions;
+  if (partitions !== undefined) {
+    if (!Array.isArray(partitions) || partitions.length > 15) {
+      throw Error("Invalid partitions in build.json");
+    }
+    const seen = new Set(["app"]);
+    validatedPartitions = [];
+    for (let i = 0; i < partitions.length; i++) {
+      const part = partitions[i];
+      if (!part || typeof part !== "object" || Array.isArray(part)) {
+        throw Error(`Invalid partitions[${i}] in build.json`);
+      }
+      if (typeof part.label !== "string" || !partitionLabelPattern.test(part.label)) {
+        throw Error(`Invalid partitions[${i}].label in build.json`);
+      }
+      if (seen.has(part.label)) {
+        throw Error(`Duplicate or reserved partition label in build.json: ${part.label}`);
+      }
+      seen.add(part.label);
+      const type = part.type === undefined || part.type === "data" || part.type === 1 ? 1 : null;
+      if (type !== 1) throw Error(`Invalid partitions[${i}].type in build.json`);
+      const subtype = parseDataSubtype(part.subtype);
+      if (subtype === null) throw Error(`Invalid partitions[${i}].subtype in build.json`);
+      if (
+        !Number.isInteger(part.size) ||
+        part.size < 4096 ||
+        part.size % 4096 !== 0 ||
+        part.size > maxAppBytes
+      ) {
+        throw Error(`Invalid partitions[${i}].size in build.json`);
+      }
+      const entry = { label: part.label, type, subtype, size: part.size };
+      if (part.file !== undefined) {
+        const partBytes = partitionBytesByLabel.get(part.label);
+        if (!partBytes?.length || partBytes.length > part.size) {
+          throw Error(`Invalid partition image size for ${part.label}`);
+        }
+        const partSha = sha256(partBytes);
+        if (part.image_size !== partBytes.length || part.sha256 !== partSha) {
+          throw Error(`Partition image ${part.label} does not match image_size or sha256 in build.json`);
+        }
+        entry.file = part.file;
+        entry.image_size = partBytes.length;
+        entry.sha256 = partSha;
+      }
+      validatedPartitions.push(entry);
+    }
+  }
+
   return {
     project_id: project_id.toLowerCase(),
     board_id,
@@ -159,6 +236,8 @@ export function validateReleaseBuild(descriptor, appBytes) {
       sha256: actualSha,
       elf_sha256: header.elfSha256,
     },
+    ...(validatedAppSlotSize !== undefined ? { app_slot_size: validatedAppSlotSize } : {}),
+    ...(validatedPartitions !== undefined ? { partitions: validatedPartitions } : {}),
   };
 }
 
@@ -312,15 +391,42 @@ export async function publishReleaseDir({
   const descriptor = JSON.parse(await readFile(join(dir, "build.json"), "utf8"));
   const appFile = descriptor?.app?.file || "app.bin";
   const appBytes = await readFile(join(dir, appFile));
-  const validated = validateReleaseBuild(descriptor, appBytes);
+  const partitionBytesByLabel = new Map();
+  if (Array.isArray(descriptor?.partitions)) {
+    for (const part of descriptor.partitions) {
+      if (part && typeof part === "object" && typeof part.file === "string" && typeof part.label === "string") {
+        partitionBytesByLabel.set(part.label, await readFile(join(dir, part.file)));
+      }
+    }
+  }
+  const validated = validateReleaseBuild(descriptor, appBytes, partitionBytesByLabel);
 
-  const [upload] = await requestUserUploads({
+  const imagedPartitions = (validated.partitions || []).filter((p) => p.file !== undefined);
+  const uploadDescriptors = [
+    { size: validated.app.size, content_type: "application/octet-stream" },
+    ...imagedPartitions.map((p) => ({
+      size: p.image_size,
+      content_type: "application/octet-stream",
+    })),
+  ];
+  const uploads = await requestUserUploads({
     apiUrl,
     apiKey,
-    files: [{ size: validated.app.size, content_type: "application/octet-stream" }],
+    files: uploadDescriptors,
     fetchImpl,
   });
-  await uploadStagedFile({ upload, bytes: appBytes, fetchImpl });
+  await uploadStagedFile({ upload: uploads[0], bytes: appBytes, fetchImpl });
+  const partitionUploadByLabel = new Map();
+  for (let i = 0; i < imagedPartitions.length; i++) {
+    const part = imagedPartitions[i];
+    const slot = uploads[i + 1];
+    await uploadStagedFile({
+      upload: slot,
+      bytes: partitionBytesByLabel.get(part.label),
+      fetchImpl,
+    });
+    partitionUploadByLabel.set(part.label, slot.id);
+  }
 
   const body = {
     board_id: validated.board_id,
@@ -328,9 +434,27 @@ export async function publishReleaseDir({
     sdk_version: validated.sdk_version,
     ...(validated.idf_version ? { idf_version: validated.idf_version } : {}),
     ...(validated.source_revision ? { source_revision: validated.source_revision } : {}),
+    ...(validated.app_slot_size !== undefined ? { app_slot_size: validated.app_slot_size } : {}),
+    ...(validated.partitions !== undefined
+      ? {
+          partitions: validated.partitions.map((p) => ({
+            label: p.label,
+            type: p.type,
+            subtype: p.subtype,
+            size: p.size,
+            ...(partitionUploadByLabel.has(p.label)
+              ? {
+                  upload_id: partitionUploadByLabel.get(p.label),
+                  image_size: p.image_size,
+                  sha256: p.sha256,
+                }
+              : {}),
+          })),
+        }
+      : {}),
     promote: Boolean(promote),
     app: {
-      upload_id: upload.id,
+      upload_id: uploads[0].id,
       size: validated.app.size,
       sha256: validated.app.sha256,
       elf_sha256: validated.app.elf_sha256,

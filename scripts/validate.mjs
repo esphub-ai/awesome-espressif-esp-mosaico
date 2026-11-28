@@ -30,8 +30,125 @@ const allowedManifestKeys = new Set([
   "author_id",
 ]);
 const allowedImageEntryKeys = new Set(["file", "is_cover"]);
+const allowedPartitionsFileKeys = new Set(["app_slot_size", "partitions"]);
+const allowedPartitionEntryKeys = new Set(["label", "type", "subtype", "size", "image"]);
+const reservedPartitionLabels = new Set([
+  "nvs",
+  "otadata",
+  "phy_init",
+  "launcher_a",
+  "launcher_b",
+  "app",
+]);
+export const partitionLabelPattern = /^[A-Za-z0-9._-]{1,15}$/;
+const namedDataSubtypes = {
+  ota: 0x00,
+  phy: 0x01,
+  nvs: 0x02,
+  coredump: 0x03,
+  nvs_keys: 0x04,
+  efuse: 0x05,
+  undefined: 0x06,
+  esphttpd: 0x80,
+  fat: 0x81,
+  spiffs: 0x82,
+  littlefs: 0x83,
+};
+const appAlignment = 64 * 1024;
+const sectorSize = 4096;
+const default16MbTailSize = 16 * 1024 * 1024 - 0x2a0000;
 const maxProjectImages = 10;
 const maxImageBytes = 5 * 1024 * 1024;
+
+export function parseDataSubtype(value) {
+  if (Number.isInteger(value) && value >= 0 && value <= 0xfe) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (Object.hasOwn(namedDataSubtypes, trimmed)) return namedDataSubtypes[trimmed];
+    if (/^0x[0-9a-f]{1,2}$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 16);
+      if (parsed >= 0 && parsed <= 0xfe) return parsed;
+    }
+  }
+  return null;
+}
+
+async function loadPartitionsConfig(slug, dir) {
+  const path = join(dir, "partitions.json");
+  if (!(await fileExists(path))) return undefined;
+  const raw = JSON.parse(await readFile(path, "utf8"));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw Error(`${slug}: partitions.json must be a JSON object`);
+  }
+  for (const key of Object.keys(raw)) {
+    if (!allowedPartitionsFileKeys.has(key)) {
+      throw Error(`${slug}: unexpected key in partitions.json: ${key}`);
+    }
+  }
+  if (
+    !Number.isInteger(raw.app_slot_size) ||
+    raw.app_slot_size < appAlignment ||
+    raw.app_slot_size % appAlignment !== 0 ||
+    raw.app_slot_size > default16MbTailSize
+  ) {
+    throw Error(`${slug}: invalid app_slot_size in partitions.json`);
+  }
+  if (!Array.isArray(raw.partitions) || raw.partitions.length > 15) {
+    throw Error(`${slug}: partitions.json partitions must be an array of at most 15 entries`);
+  }
+  const seen = new Set(reservedPartitionLabels);
+  let total = raw.app_slot_size;
+  const partitions = [];
+  for (let i = 0; i < raw.partitions.length; i++) {
+    const entry = raw.partitions[i];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw Error(`${slug}: invalid partitions.json partitions[${i}]`);
+    }
+    for (const key of Object.keys(entry)) {
+      if (!allowedPartitionEntryKeys.has(key)) {
+        throw Error(`${slug}: unexpected key partitions[${i}].${key} in partitions.json`);
+      }
+    }
+    if (typeof entry.label !== "string" || !partitionLabelPattern.test(entry.label)) {
+      throw Error(`${slug}: invalid partitions[${i}].label in partitions.json`);
+    }
+    if (seen.has(entry.label)) {
+      throw Error(`${slug}: duplicate or reserved partition label ${entry.label}`);
+    }
+    seen.add(entry.label);
+    const type = entry.type === undefined ? 1 : entry.type === "data" || entry.type === 1 ? 1 : null;
+    if (type !== 1) {
+      throw Error(`${slug}: invalid partitions[${i}].type in partitions.json`);
+    }
+    const subtype = parseDataSubtype(entry.subtype);
+    if (subtype === null) {
+      throw Error(`${slug}: invalid partitions[${i}].subtype in partitions.json`);
+    }
+    if (
+      !Number.isInteger(entry.size) ||
+      entry.size < sectorSize ||
+      entry.size % sectorSize !== 0 ||
+      entry.size > default16MbTailSize
+    ) {
+      throw Error(`${slug}: invalid partitions[${i}].size in partitions.json`);
+    }
+    if (entry.image !== undefined && typeof entry.image !== "boolean") {
+      throw Error(`${slug}: invalid partitions[${i}].image in partitions.json`);
+    }
+    total += entry.size;
+    partitions.push({
+      label: entry.label,
+      type,
+      subtype,
+      size: entry.size,
+      image: Boolean(entry.image),
+    });
+  }
+  if (total > default16MbTailSize) {
+    throw Error(`${slug}: partitions.json total tail (${total} bytes) exceeds 16 MiB mutable tail`);
+  }
+  return { app_slot_size: raw.app_slot_size, partitions };
+}
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -253,6 +370,7 @@ export async function loadProject(slug, { root = repoRoot, allowMissingId = fals
   }
 
   const kind = await detectProjectKind(slug, dir, root);
+  const partitions = await loadPartitionsConfig(slug, dir);
 
   let images;
   if (raw.images !== undefined) {
@@ -349,6 +467,7 @@ export async function loadProject(slug, { root = repoRoot, allowMissingId = fals
     upstream: raw.upstream ?? null,
     ...(tags !== undefined ? { tags } : {}),
     ...(author_id !== undefined ? { author_id } : {}),
+    ...(partitions !== undefined ? { partitions } : {}),
     images,
   };
 }
