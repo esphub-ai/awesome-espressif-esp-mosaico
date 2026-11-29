@@ -32,7 +32,7 @@ index 280f8da..352288a 100644
      esp_mosaico_build_profile_finalize()
  endif()
 diff --git a/boards/esp_mosaico/sdkconfig.defaults.board b/boards/esp_mosaico/sdkconfig.defaults.board
-index 6f1d097..5c4b01e 100644
+index 6f1d097..0a0288e 100644
 --- a/boards/esp_mosaico/sdkconfig.defaults.board
 +++ b/boards/esp_mosaico/sdkconfig.defaults.board
 @@ -1,9 +1,14 @@
@@ -151,20 +151,18 @@ index faedfd6..79d2409 100644
    cap_im_ai_create:
      rules:
 diff --git a/main/main.c b/main/main.c
-index 677e7a2..32d0035 100644
+index 677e7a2..8de2c71 100644
 --- a/main/main.c
 +++ b/main/main.c
-@@ -3,6 +3,9 @@
+@@ -3,6 +3,7 @@
   *
   * SPDX-License-Identifier: Apache-2.0
   */
 +#include "eh_agent.h"
-+#include "cJSON.h"
-+#include "nvs.h"
  #include "app_claw.h"
  #include "app_claw_hw_bridge.h"
  #include "app_capabilities.h"
-@@ -12,7 +15,6 @@
+@@ -12,7 +13,6 @@
  #include "app_factory_reset.h"
  #include "app_recovery.h"
  #include "esp_iris.h"
@@ -172,7 +170,7 @@ index 677e7a2..32d0035 100644
  #include "claw_version.h"
  #include "claw_paths.h"
  #include "edge_agent_version.h"
-@@ -701,13 +703,49 @@ static esp_err_t main_wechat_login_mark_persisted(void)
+@@ -701,13 +701,26 @@ static esp_err_t main_wechat_login_mark_persisted(void)
  static esp_err_t init_nvs(void)
  {
      esp_err_t err = nvs_flash_init();
@@ -190,42 +188,19 @@ index 677e7a2..32d0035 100644
 +    if (config == NULL || config->wifi_ssid[0] != '\0') {
 +        return;
 +    }
-+    nvs_handle_t nvs = 0;
-+    if (nvs_open("eh", NVS_READONLY, &nvs) != ESP_OK) {
-+        return;
++    eh_wifi_config_t net = {0};
++    if (eh_wifi_list(&net, 1) > 0 && net.ssid[0] != '\0') {
++        strlcpy(config->wifi_ssid, net.ssid, sizeof(config->wifi_ssid));
++        strlcpy(config->wifi_password, net.password, sizeof(config->wifi_password));
++        ESP_LOGI(TAG, "Seeded Wi-Fi SSID from EspHub: %s", config->wifi_ssid);
 +    }
-+    size_t len = 0;
-+    if (nvs_get_str(nvs, "wifis", NULL, &len) == ESP_OK && len > 1U && len <= 4096U) {
-+        char *json = malloc(len);
-+        if (json != NULL) {
-+            if (nvs_get_str(nvs, "wifis", json, &len) == ESP_OK) {
-+                cJSON *arr = cJSON_Parse(json);
-+                if (cJSON_IsArray(arr) && cJSON_GetArraySize(arr) > 0) {
-+                    const cJSON *first = cJSON_GetArrayItem(arr, 0);
-+                    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(first, "s");
-+                    const cJSON *pass = cJSON_GetObjectItemCaseSensitive(first, "p");
-+                    if (cJSON_IsString(ssid) && ssid->valuestring != NULL && ssid->valuestring[0] != '\0') {
-+                        strlcpy(config->wifi_ssid, ssid->valuestring, sizeof(config->wifi_ssid));
-+                        if (cJSON_IsString(pass) && pass->valuestring != NULL) {
-+                            strlcpy(config->wifi_password, pass->valuestring, sizeof(config->wifi_password));
-+                        } else {
-+                            config->wifi_password[0] = '\0';
-+                        }
-+                        ESP_LOGI(TAG, "Seeded Wi-Fi SSID from EspHub NVS: %s", config->wifi_ssid);
-+                    }
-+                }
-+                cJSON_Delete(arr);
-+            }
-+            free(json);
-+        }
-+    }
-+    nvs_close(nvs);
++    memset(&net, 0, sizeof(net));
 +}
 +
  static esp_err_t init_timezone(const char *timezone)
  {
      esp_err_t ret = ESP_OK;
-@@ -882,8 +920,6 @@ static esp_err_t main_install_touch_mux(void)
+@@ -882,8 +895,6 @@ static esp_err_t main_install_touch_mux(void)
  
  void app_main(void)
  {
@@ -234,18 +209,17 @@ index 677e7a2..32d0035 100644
  #if defined(ESP_MOSAICO_REMOTE_DEBUG) && APP_ENABLE_CLAW_TASKS
      (void)esp_remote_mosaic_adapter_start();
  #endif
-@@ -896,8 +932,8 @@ void app_main(void)
+@@ -896,8 +907,7 @@ void app_main(void)
      ESP_LOGI(TAG, "Edge Agent version: %s", edge_agent_get_version());
      ESP_ERROR_CHECK(app_allocate_runtime_state());
      ESP_ERROR_CHECK(init_nvs());
 -    /* Keep Iris OTA and Vibe Mode entry reachable even if later startup fails. */
 -    iris_ota_support_start();
-+    const eh_config_t eh_cfg = { .manage_network = false };
-+    ESP_ERROR_CHECK(eh_agent_start_with_config(&eh_cfg));
++    ESP_ERROR_CHECK(eh_agent_start());
      ESP_ERROR_CHECK(app_config_init());
      bool factory_reset_pending = false;
      ESP_ERROR_CHECK(app_factory_reset_is_pending(&factory_reset_pending));
-@@ -907,6 +943,7 @@ void app_main(void)
+@@ -907,6 +917,7 @@ void app_main(void)
          ESP_ERROR_CHECK(app_config_reset_all());
      }
      ESP_ERROR_CHECK(app_config_load(s_config));
