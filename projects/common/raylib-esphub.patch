@@ -35,11 +35,12 @@
  #include "esp_err.h"
  #include "esp_heap_caps.h"
  #include "esp_log.h"
-@@ -214,6 +215,7 @@
+@@ -214,6 +215,8 @@
  
  void app_main(void)
  {
 +    ESP_ERROR_CHECK(eh_agent_start());
++    ESP_ERROR_CHECK(eh_manage_wifi());
  #if RAYLIB_LITE_NATIVE_SERVICES_ENABLED
      s_services = raylib_lite_native_services_get();
      if (!s_services || !s_services->boot || !s_services->attach ||
