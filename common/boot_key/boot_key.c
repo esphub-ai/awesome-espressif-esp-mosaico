@@ -25,15 +25,14 @@ static bool boot_key_held(void)
 #include "esp_log.h"
 #include "nvs_flash.h"
 
-void __real_app_main(void);
+#include "boot_key.h"
 
 // Run before the application starts its network, display, or peripheral drivers.
-void __wrap_app_main(void)
+void mosaico_check_boot_key(void)
 {
     if (boot_key_held()) {
         esp_err_t err = nvs_flash_init();
         if (err == ESP_OK) err = eh_enter_bootloader();
         if (err != ESP_OK) ESP_LOGE("boot_key", "Recovery failed: %s", esp_err_to_name(err));
     }
-    __real_app_main();
 }

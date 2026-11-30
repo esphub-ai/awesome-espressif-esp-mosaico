@@ -359,6 +359,7 @@ def build_project(
         os.environ,
         IDF_TARGET=board["soc"],
         EH_AGENT_DIR=str(eh_agent_dir),
+        MOSAICO_BOOT_KEY_DIR=str(REPO_ROOT / "common" / "boot_key"),
     )
     config = work / "sdkconfig"
     build_dir = work / "build"
@@ -437,7 +438,6 @@ def build_project(
     else:
         raise SystemExit(f"{slug}: unrecognized ESP-Mosaico project layout")
 
-    shutil.copytree(REPO_ROOT / "common" / "boot_key", project / "components" / "boot_key")
     idf_target = "build" if any(part["image"] for part in tail_partitions) else "app"
     subprocess.run(
         ["idf.py", "-C", str(project), "-B", str(build_dir), *options, idf_target],

@@ -4,6 +4,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "eh_agent.h"
+#include "boot_key.h"
 
 static const char *TAG = "mosaico_hello";
 static esp_gsp_handle_t ui;
@@ -11,6 +12,7 @@ static app_hello_handle_t controller;
 
 void app_main(void)
 {
+    mosaico_check_boot_key();
     ESP_ERROR_CHECK(eh_agent_start());
     ESP_ERROR_CHECK(eh_manage_wifi());
 
