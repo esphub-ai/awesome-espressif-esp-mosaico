@@ -437,6 +437,7 @@ def build_project(
     else:
         raise SystemExit(f"{slug}: unrecognized ESP-Mosaico project layout")
 
+    shutil.copytree(REPO_ROOT / "common" / "boot_key", project / "components" / "boot_key")
     idf_target = "build" if any(part["image"] for part in tail_partitions) else "app"
     subprocess.run(
         ["idf.py", "-C", str(project), "-B", str(build_dir), *options, idf_target],
