@@ -359,6 +359,7 @@ def build_project(
         os.environ,
         IDF_TARGET=board["soc"],
         EH_AGENT_DIR=str(eh_agent_dir),
+        MOSAICO_BOOT_KEY_DIR=str(REPO_ROOT / "common" / "boot_key"),
     )
     config = work / "sdkconfig"
     build_dir = work / "build"
