@@ -1,7 +1,7 @@
 {
   "id": "e0880e56-54cf-4b0c-9bd8-2a79a4b710af",
   "name": "ESP-Mosaico Hello World",
-  "description": "Display Hello World and update a counter on touch. Modify the GSP scene and touch controller to build a new interface.",
+  "description": "EspHub port of esp-mosaico/esp-mosaico-utils (commit f58f4f9e) for Espressif ESP-Mosaico. Display Hello World and update a counter on touch. Modify the GSP scene and touch controller to build a new interface.",
   "boards": [
     "espressif/esp-mosaico"
   ],

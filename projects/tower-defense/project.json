@@ -1,7 +1,7 @@
 {
   "id": "f519698c-e297-4344-bdc8-910be5f3d105",
   "name": "ESP-Mosaico Tower Defense",
-  "description": "Run the official Raylib Lite tower defense example.",
+  "description": "EspHub port of the tower_defense example from espressif2022/raylib-lite-engine 0.1.1 for Espressif ESP-Mosaico. Run the official Raylib Lite tower defense example.",
   "boards": [
     "espressif/esp-mosaico"
   ],

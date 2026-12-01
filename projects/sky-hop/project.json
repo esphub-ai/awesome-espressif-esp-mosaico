@@ -1,7 +1,7 @@
 {
   "id": "eb746ab3-3bd2-4a06-b6de-32d311d7c77d",
   "name": "ESP-Mosaico Sky Hop",
-  "description": "Run the official Raylib Lite sky hop example.",
+  "description": "EspHub port of the sky_hop example from espressif2022/raylib-lite-engine 0.1.1 for Espressif ESP-Mosaico. Run the official Raylib Lite sky hop example.",
   "boards": [
     "espressif/esp-mosaico"
   ],
