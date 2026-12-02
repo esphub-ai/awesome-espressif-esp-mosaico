@@ -1,7 +1,7 @@
 {
   "id": "8dbd8470-aeb7-4407-9e05-c03c694d6129",
   "name": "ESP-Mosaico Neon Rift Rally",
-  "description": "Run the official Raylib Lite neon rift rally example.",
+  "description": "EspHub port of the neon_rift_rally example from espressif2022/raylib-lite-engine 0.1.1 for Espressif ESP-Mosaico. Run the official Raylib Lite neon rift rally example.",
   "boards": [
     "espressif/esp-mosaico"
   ],

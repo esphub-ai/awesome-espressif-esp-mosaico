@@ -1,7 +1,7 @@
 {
   "id": "f9713245-3c76-4749-9e94-86fb64623495",
   "name": "ESP-Mosaico Last Zone Extraction",
-  "description": "Run the official Raylib Lite last zone extraction example.",
+  "description": "EspHub port of the last_zone_extraction example from espressif2022/raylib-lite-engine 0.1.1 for Espressif ESP-Mosaico. Run the official Raylib Lite last zone extraction example.",
   "boards": [
     "espressif/esp-mosaico"
   ],
