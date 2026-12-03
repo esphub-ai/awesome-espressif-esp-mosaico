@@ -28,6 +28,7 @@ const allowedManifestKeys = new Set([
   "upstream",
   "tags",
   "author_id",
+  "sync_metadata",
 ]);
 const allowedImageEntryKeys = new Set(["file", "is_cover"]);
 const allowedPartitionsFileKeys = new Set(["app_slot_size", "partitions"]);
@@ -455,10 +456,19 @@ export async function loadProject(slug, { root = repoRoot, allowMissingId = fals
     author_id = raw.author_id;
   }
 
+  let sync_metadata = true;
+  if (raw.sync_metadata !== undefined) {
+    if (typeof raw.sync_metadata !== "boolean") {
+      throw Error(`${slug}: sync_metadata must be a boolean`);
+    }
+    sync_metadata = raw.sync_metadata;
+  }
+
   return {
     slug,
     dir,
     kind,
+    sync_metadata,
     repo_path: `projects/${slug}`,
     id,
     name,

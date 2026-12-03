@@ -69,7 +69,14 @@ export function planBuilds({
   manualPublish = true,
   manualPromote = true,
 }) {
-  const known = new Set(allProjects);
+  const bySlug = new Map(
+    allProjects.map((entry) =>
+      typeof entry === "string"
+        ? [entry, { slug: entry, sync_metadata: true }]
+        : [entry.slug, { slug: entry.slug, sync_metadata: entry.sync_metadata !== false }],
+    ),
+  );
+  const allSlugs = [...bySlug.keys()];
   const version = resolveVersion({ refType, refName, sha, manualVersion });
   const isTag = refType === "tag" && typeof refName === "string" && refName.startsWith("v");
 
@@ -78,7 +85,7 @@ export function planBuilds({
 
   if (manualProject) {
     const slug = manualProject.trim();
-    if (!known.has(slug)) throw Error(`Unknown project slug: ${slug}`);
+    if (!bySlug.has(slug)) throw Error(`Unknown project slug: ${slug}`);
     buildSet = new Set([slug]);
     metadataSet = new Set([slug]);
   } else if (
@@ -87,8 +94,8 @@ export function planBuilds({
     changedFiles === null ||
     changedFiles.some(isSharedBuildInput)
   ) {
-    buildSet = new Set(allProjects);
-    metadataSet = new Set(allProjects);
+    buildSet = new Set(allSlugs);
+    metadataSet = new Set(allSlugs);
   } else {
     buildSet = new Set();
     metadataSet = new Set();
@@ -96,7 +103,7 @@ export function planBuilds({
       if (!file.startsWith("projects/")) continue;
       const parts = file.split("/");
       const slug = parts[1];
-      if (!known.has(slug)) continue;
+      if (!bySlug.has(slug)) continue;
       const rest = parts.slice(2).join("/");
       metadataSet.add(slug);
       if (!metadataFilePattern.test(rest)) {
@@ -106,7 +113,9 @@ export function planBuilds({
   }
 
   const buildProjects = [...buildSet].sort();
-  const metadataProjects = [...metadataSet].sort();
+  const metadataProjects = [...metadataSet]
+    .filter((slug) => bySlug.get(slug).sync_metadata !== false)
+    .sort();
   const publish =
     eventName === "workflow_dispatch"
       ? Boolean(manualPublish)
@@ -156,7 +165,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
   const changedFiles = detectChangedFiles(eventName, baseSha, sha);
   const plan = planBuilds({
-    allProjects: projects.map((p) => p.slug),
+    allProjects: projects.map((p) => ({ slug: p.slug, sync_metadata: p.sync_metadata })),
     changedFiles,
     eventName,
     refType,

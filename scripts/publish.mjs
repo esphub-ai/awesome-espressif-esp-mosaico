@@ -555,6 +555,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       projects = await Promise.all(positional.map((slug) => loadProject(slug)));
     }
     for (const project of projects) {
+      if (project.sync_metadata === false) {
+        console.log(`skipping metadata sync for ${project.slug} (${project.id}): sync_metadata=false`);
+        continue;
+      }
       const updated = await syncProjectMetadata({ project, repoUrl, apiUrl, apiKey });
       console.log(`synced ${project.slug} (${updated.id}): ${updated.name}`);
     }
