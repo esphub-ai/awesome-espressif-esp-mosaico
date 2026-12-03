@@ -50,11 +50,12 @@ function makeFakeWebp(payload = "demo") {
 test("repository passes full manifest and build-source validation", async () => {
   const { sdk, projects } = await validateRepo();
   assert.match(sdk.tag, /^v\d+\.\d+\.\d+/);
-  assert.equal(projects.length, 8);
+  assert.equal(projects.length, 9);
   const bySlug = new Map(projects.map((p) => [p.slug, p]));
   const expectedKinds = {
     "hello-world": "local-project",
     "mosaico-claw": "upstream-patch",
+    "openai-live": "upstream-patch",
     "last-zone-extraction": "raylib-registry",
     "living-worlds": "raylib-registry",
     "neon-rift-rally": "raylib-registry",
@@ -166,6 +167,20 @@ test("planBuilds handles initial push, code edits, metadata-only edits, shared i
   assert.equal(tagged.version, "1.2.3");
   assert.equal(tagged.buildProjects.length, 15);
   assert.equal(tagged.publish, true);
+
+  const secondary = planBuilds({
+    allProjects: [
+      { slug: "hello-world", sync_metadata: true },
+      { slug: "openai-live", sync_metadata: false },
+    ],
+    changedFiles: ["projects/openai-live/esphub.patch", "projects/openai-live/project.json"],
+    eventName: "push",
+    refName: "main",
+    sha,
+  });
+  assert.deepEqual(secondary.buildProjects, ["openai-live"]);
+  assert.deepEqual(secondary.metadataProjects, []);
+  assert.equal(secondary.publish, true);
 });
 
 test("shardProjects balances shards and caps size at 3", () => {

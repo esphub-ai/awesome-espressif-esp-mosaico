@@ -1,0 +1,647 @@
+diff --git a/components/live_esp32/live_esp32.cpp b/components/live_esp32/live_esp32.cpp
+index a2e2113..d13fe9c 100644
+--- a/components/live_esp32/live_esp32.cpp
++++ b/components/live_esp32/live_esp32.cpp
+@@ -1556,7 +1556,7 @@ void control(void *) {
+ } // namespace
+ 
+ esp_err_t live_esp32_init(const live_esp32_config_t *cfg) {
+-  if (!cfg || !cfg->api_key || !*cfg->api_key || !cfg->model ||
++  if (!cfg || !cfg->api_key || !cfg->model ||
+       !cfg->audio_open || !cfg->audio_close || !cfg->read || !cfg->write)
+     return ESP_ERR_INVALID_ARG;
+   if ((cfg->capture_photo || cfg->execute_tool) &&
+@@ -1636,7 +1636,8 @@ esp_err_t live_esp32_init(const live_esp32_config_t *cfg) {
+ }
+ esp_err_t live_esp32_start(void) {
+   bool expected = false;
+-  if (!initialized || !starting.compare_exchange_strong(expected, true))
++  if (!initialized || !config.api_key || !*config.api_key ||
++      !starting.compare_exchange_strong(expected, true))
+     return ESP_ERR_INVALID_STATE;
+   stop = false;
+   test_audio = false;
+diff --git a/examples/common/StandaloneWifi.cpp b/examples/common/StandaloneWifi.cpp
+index 6b0b6a9..48aaf48 100644
+--- a/examples/common/StandaloneWifi.cpp
++++ b/examples/common/StandaloneWifi.cpp
+@@ -1,153 +1,247 @@
+ #include "StandaloneWifi.hpp"
+-#include "WifiSelection.hpp"
+ #include "esp_event.h"
+-#include "esp_heap_caps.h"
++#include "esp_http_server.h"
+ #include "esp_log.h"
+ #include "esp_netif.h"
+ #include "esp_netif_sntp.h"
+-#include "esp_timer.h"
+ #include "esp_wifi.h"
+-#include "freertos/idf_additions.h"
+ #include "live_esp32.h"
+-#include "live_voice_secrets.h"
+-#include <algorithm>
++#include "nvs.h"
+ #include <atomic>
++#include <cctype>
++#include <cstdio>
+ #include <cstring>
+ 
+ namespace board {
+ namespace {
+ constexpr const char *TAG = "LiveWifi";
+-std::atomic<bool> ready{false}, next{false};
+-std::atomic<uint32_t> associated_at{0};
+-void event(void *, esp_event_base_t base, int32_t id, void *data) {
+-  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+-    associated_at = uint32_t(esp_timer_get_time() / 1000) | 1;
+-  } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+-    ready = true;
+-    live_esp32_network_changed(true);
+-    ESP_LOGI(TAG, "IP acquired; ready");
++constexpr const char *NVS_NS = "oai_live";
++constexpr const char *NVS_KEY = "api_key";
++
++std::atomic<bool> ready{false};
++bool sntp_started = false;
++httpd_handle_t config_server = nullptr;
++char stored_api_key[256] = {};
++char ip_str[20] = {};
++char hint_buf[96] = "Set API key over USB (live key sk-...) or Web UI";
++
++void refresh_hint() {
++  if (ip_str[0])
++    snprintf(hint_buf, sizeof(hint_buf), "Set API key at http://%s/", ip_str);
++  else
++    snprintf(hint_buf, sizeof(hint_buf), "Set API key: live key sk-...");
++}
++
++void load_api_key() {
++  nvs_handle_t h = 0;
++  if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK)
++    return;
++  size_t len = sizeof(stored_api_key);
++  if (nvs_get_str(h, NVS_KEY, stored_api_key, &len) != ESP_OK)
++    stored_api_key[0] = 0;
++  nvs_close(h);
++}
++
++int hex_val(char c) {
++  if (c >= '0' && c <= '9') return c - '0';
++  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
++  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
++  return -1;
++}
++
++void url_decode(const char *src, char *dst, size_t cap) {
++  size_t out = 0;
++  for (size_t i = 0; src[i] && out + 1 < cap; ++i) {
++    if (src[i] == '+') {
++      dst[out++] = ' ';
++    } else if (src[i] == '%' && src[i + 1] && src[i + 2]) {
++      int hi = hex_val(src[i + 1]), lo = hex_val(src[i + 2]);
++      if (hi >= 0 && lo >= 0) {
++        dst[out++] = static_cast<char>((hi << 4) | lo);
++        i += 2;
++      }
++    } else {
++      dst[out++] = src[i];
++    }
++  }
++  dst[out] = 0;
++}
++
++esp_err_t root_get(httpd_req_t *req) {
++  char page[1024];
++  const char *state = stored_api_key[0] ? "Configured" : "Not configured";
++  snprintf(page, sizeof(page),
++           "<!doctype html><html><head><meta charset=utf-8>"
++           "<meta name=viewport content='width=device-width,initial-scale=1'>"
++           "<title>OpenAI Live Voice Setup</title>"
++           "<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;"
++           "max-width:460px;margin:40px auto;padding:0 16px}"
++           "input{width:100%%;padding:10px;margin:8px 0;box-sizing:border-box;"
++           "background:#222;color:#fff;border:1px solid #444;border-radius:6px}"
++           "button{padding:10px 18px;background:#22c55e;color:#052e16;border:0;"
++           "border-radius:6px;font-weight:600;cursor:pointer}</style></head>"
++           "<body><h2>OpenAI Live Voice</h2><p>API Key status: <b>%s</b></p>"
++           "<form method=POST action=/save>"
++           "<label>OpenAI API Key</label>"
++           "<input type=password name=api_key placeholder='sk-...' required>"
++           "<button type=submit>Save Key</button></form>"
++           "<p style='color:#999;font-size:13px'>Saved to device NVS. Tap Start on screen once saved.</p>"
++           "</body></html>",
++           state);
++  httpd_resp_set_type(req, "text/html");
++  return httpd_resp_sendstr(req, page);
++}
++
++esp_err_t save_post(httpd_req_t *req) {
++  char body[384] = {};
++  const int total = req->content_len;
++  if (total <= 0 || total >= static_cast<int>(sizeof(body))) {
++    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body");
++    return ESP_OK;
++  }
++  int got = 0;
++  while (got < total) {
++    int n = httpd_req_recv(req, body + got, total - got);
++    if (n <= 0) {
++      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Read failed");
++      return ESP_OK;
++    }
++    got += n;
++  }
++  body[got] = 0;
++  const char *p = strstr(body, "api_key=");
++  if (!p) {
++    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing api_key");
++    return ESP_OK;
++  }
++  p += 8;
++  char raw[256] = {};
++  size_t rlen = 0;
++  while (p[rlen] && p[rlen] != '&' && rlen + 1 < sizeof(raw)) {
++    raw[rlen] = p[rlen];
++    ++rlen;
++  }
++  raw[rlen] = 0;
++  char decoded[256] = {};
++  url_decode(raw, decoded, sizeof(decoded));
++  if (set_api_key(decoded) != ESP_OK) {
++    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to save key");
++    return ESP_OK;
++  }
++  httpd_resp_set_type(req, "text/html");
++  return httpd_resp_sendstr(
++      req, "<!doctype html><html><body style='font-family:system-ui;background:#111;color:#eee;padding:32px'>"
++           "<h3>API Key saved</h3><p>You can now tap Start on the device.</p>"
++           "<p><a href=/ style='color:#38bdf8'>Back</a></p></body></html>");
++}
++
++void start_config_server() {
++  if (config_server)
++    return;
++  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
++  cfg.stack_size = 4096;
++  if (httpd_start(&config_server, &cfg) != ESP_OK) {
++    ESP_LOGW(TAG, "Config HTTP server failed to start");
++    return;
++  }
++  const httpd_uri_t get_uri = {"/", HTTP_GET, root_get, nullptr};
++  const httpd_uri_t post_uri = {"/save", HTTP_POST, save_post, nullptr};
++  httpd_register_uri_handler(config_server, &get_uri);
++  httpd_register_uri_handler(config_server, &post_uri);
++  ESP_LOGI(TAG, "Config web UI listening at http://%s/", ip_str[0] ? ip_str : "device-ip");
++}
++
++void on_got_ip(const esp_netif_ip_info_t &info) {
++  snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&info.ip));
++  refresh_hint();
++  esp_wifi_set_ps(WIFI_PS_NONE);
++  if (!sntp_started) {
++    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
++    if (esp_netif_sntp_init(&sntp) == ESP_OK)
++      sntp_started = true;
++  }
++  start_config_server();
++  ready = true;
++  live_esp32_network_changed(true);
++  if (stored_api_key[0])
++    live_esp32_preconnect(true);
++  ESP_LOGI(TAG, "IP acquired: %s", ip_str);
++}
++
++void event_handler(void *, esp_event_base_t base, int32_t id, void *data) {
++  if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
++    const auto *ev = static_cast<const ip_event_got_ip_t *>(data);
++    on_got_ip(ev->ip_info);
+   } else if ((base == WIFI_EVENT && (id == WIFI_EVENT_STA_DISCONNECTED ||
+                                      id == WIFI_EVENT_STA_STOP)) ||
+              (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) {
+     ready = false;
+-    associated_at = 0;
+     live_esp32_network_changed(false);
+-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
+-      ESP_LOGW(TAG, "Disconnected reason=%u",
+-               static_cast<wifi_event_sta_disconnected_t *>(data)->reason);
+-  }
+-}
+-void run(void *) {
+-  auto *aps =
+-      static_cast<wifi_ap_record_t *>(calloc(64, sizeof(wifi_ap_record_t)));
+-  ESP_ERROR_CHECK(aps ? ESP_OK : ESP_ERR_NO_MEM);
+-  int attempt = -1;
+-  int64_t retry[live_wifi::MAX_PROFILES]{};
+-  int64_t next_scan = 0;
+-  for (;;) {
+-    vTaskDelay(pdMS_TO_TICKS(250));
+-    const int64_t now = esp_timer_get_time() / 1000;
+-    live_esp32_status_t status{};
+-    live_esp32_status(&status);
+-    if (status.busy) {
+-      if (status.network_required && !ready)
+-        live_esp32_stop();
+-      continue;
+-    }
+-    bool cycle = next.exchange(false);
+-    if (ready && !cycle) {
+-      if (attempt >= 0)
+-        retry[attempt] = 0;
+-      continue;
+-    }
+-    if (!cycle && (now < next_scan ||
+-                   live_wifi::waiting_for_dhcp(uint32_t(now), associated_at)))
+-      continue;
+-    if (attempt >= 0)
+-      retry[attempt] = now + 30000;
+-    attempt = -1;
+-    // This worker is the only writer of Wi-Fi configuration. No scan runs
+-    // during an active call or while a successful association awaits DHCP.
+-    esp_wifi_disconnect();
+-    vTaskDelay(pdMS_TO_TICKS(100));
+-    uint16_t count = 64;
+-    wifi_scan_config_t scan{};
+-    scan.show_hidden = true;
+-    auto result = esp_wifi_scan_start(&scan, true);
+-    if (result == ESP_OK)
+-      result = esp_wifi_scan_get_ap_records(&count, aps);
+-    next_scan = esp_timer_get_time() / 1000 + 5000;
+-    if (result != ESP_OK) {
+-      esp_wifi_clear_ap_list();
+-      ESP_LOGW(TAG, "Scan failed: %s", esp_err_to_name(result));
+-      continue;
+-    }
+-    int rssi[live_wifi::MAX_PROFILES];
+-    for (auto &value : rssi)
+-      value = -127;
+-    for (unsigned p = 0; p < LIVE_WIFI_PROFILE_COUNT; ++p)
+-      for (unsigned a = 0; a < count; ++a)
+-        if (!strncmp(reinterpret_cast<const char *>(aps[a].ssid),
+-                     LIVE_WIFI_PROFILES[p].ssid, sizeof(aps[a].ssid)))
+-          rssi[p] = std::max(rssi[p], int(aps[a].rssi));
+-    const int selected = live_wifi::select(rssi, retry, LIVE_WIFI_PROFILE_COUNT,
+-                                           esp_timer_get_time() / 1000);
+-    if (selected < 0) {
+-      ESP_LOGI(TAG, "No available saved network (%u APs)", count);
+-      continue;
+-    }
+-    const auto &profile = LIVE_WIFI_PROFILES[selected];
+-    wifi_config_t config{};
+-    memcpy(config.sta.ssid, profile.ssid, strlen(profile.ssid));
+-    memcpy(config.sta.password, profile.password, strlen(profile.password));
+-    config.sta.pmf_cfg.capable = true;
+-    config.sta.threshold.authmode =
+-        *profile.password ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+-    config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+-    config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+-    result = esp_wifi_set_config(WIFI_IF_STA, &config);
+-    if (result == ESP_OK)
+-      result = esp_wifi_connect();
+-    ESP_LOGI(TAG, "Profile %d rssi=%d: %s", selected + 1, rssi[selected],
+-             esp_err_to_name(result));
+-    attempt = selected;
+-    next_scan = esp_timer_get_time() / 1000 + 30000;
+   }
+ }
+ } // namespace
++
++const char *api_key() {
++  if (!stored_api_key[0])
++    load_api_key();
++  return stored_api_key;
++}
++
++bool has_api_key() { return stored_api_key[0] != 0; }
++
++esp_err_t set_api_key(const char *key) {
++  if (!key)
++    return ESP_ERR_INVALID_ARG;
++  while (*key && isspace(static_cast<unsigned char>(*key)))
++    ++key;
++  size_t len = strlen(key);
++  while (len > 0 && isspace(static_cast<unsigned char>(key[len - 1])))
++    --len;
++  if (len == 0 || len >= sizeof(stored_api_key))
++    return ESP_ERR_INVALID_ARG;
++  nvs_handle_t h = 0;
++  esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
++  if (err != ESP_OK)
++    return err;
++  char clean[256];
++  memcpy(clean, key, len);
++  clean[len] = 0;
++  err = nvs_set_str(h, NVS_KEY, clean);
++  if (err == ESP_OK)
++    err = nvs_commit(h);
++  nvs_close(h);
++  if (err != ESP_OK)
++    return err;
++  memcpy(stored_api_key, clean, len + 1);
++  if (ready.load())
++    live_esp32_preconnect(true);
++  ESP_LOGI(TAG, "OpenAI API key updated in NVS");
++  return ESP_OK;
++}
++
++const char *setup_hint() { return hint_buf; }
++
+ void wifi_init() {
+-  static_assert(LIVE_WIFI_PROFILE_COUNT > 0 &&
+-                LIVE_WIFI_PROFILE_COUNT <= live_wifi::MAX_PROFILES);
+-  ESP_ERROR_CHECK(esp_netif_init());
+-  ESP_ERROR_CHECK(esp_event_loop_create_default());
+-  ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() ? ESP_OK
+-                                                      : ESP_ERR_NO_MEM);
+-  wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+-  ESP_ERROR_CHECK(esp_wifi_init(&config));
+-  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+-  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+-  ESP_ERROR_CHECK(
+-      esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event, nullptr));
+-  ESP_ERROR_CHECK(
+-      esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, event, nullptr));
+-  ESP_ERROR_CHECK(esp_wifi_start());
+-  ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+-  esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+-  ESP_ERROR_CHECK(esp_netif_sntp_init(&sntp));
+-  TaskHandle_t worker;
+-  ESP_ERROR_CHECK(xTaskCreatePinnedToCoreWithCaps(
+-                      run, "live_wifi", 8192, nullptr, 2, &worker, 1,
+-                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS
+-                      ? ESP_OK
+-                      : ESP_ERR_NO_MEM);
++  load_api_key();
++  refresh_hint();
++  ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, nullptr));
++  ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, nullptr));
++  ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, &event_handler, nullptr));
++  if (auto *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
++    esp_netif_ip_info_t info{};
++    if (esp_netif_get_ip_info(sta, &info) == ESP_OK && info.ip.addr != 0)
++      on_got_ip(info);
++  }
+ }
+-bool wifi_ready() { return ready; }
+-void wifi_next() { next = true; }
++
++bool wifi_ready() { return ready.load(); }
++void wifi_next() {}
+ void wifi_status() {
+   wifi_ap_record_t ap{};
+   const bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+-  ESP_LOGI(TAG, "ready=%d associated=%d rssi=%d channel=%u profiles=%u",
+-           bool(ready), associated, associated ? ap.rssi : -127, ap.primary,
+-           LIVE_WIFI_PROFILE_COUNT);
++  ESP_LOGI(TAG, "wifi ready=%d associated=%d rssi=%d ip=%s key=%s",
++           ready.load(), associated, associated ? ap.rssi : 0,
++           ip_str[0] ? ip_str : "<none>",
++           stored_api_key[0] ? "configured" : "missing");
+ }
+ } // namespace board
+diff --git a/examples/common/StandaloneWifi.hpp b/examples/common/StandaloneWifi.hpp
+index dde94c4..89a9679 100644
+--- a/examples/common/StandaloneWifi.hpp
++++ b/examples/common/StandaloneWifi.hpp
+@@ -1,10 +1,14 @@
+ #pragma once
++#include "esp_err.h"
+ 
+-// Shared Wi-Fi ownership for standalone ESP-IDF examples. Launcher-based apps
+-// can continue using their own network manager and notify live_esp32 directly.
++// EspHub-managed Wi-Fi and runtime OpenAI API key configuration.
+ namespace board {
+ void wifi_init();
+ bool wifi_ready();
+ void wifi_next();
+ void wifi_status();
++const char *api_key();
++bool has_api_key();
++esp_err_t set_api_key(const char *key);
++const char *setup_hint();
+ } // namespace board
+diff --git a/examples/mosaico/CMakeLists.txt b/examples/mosaico/CMakeLists.txt
+index 31400c2..cbda3a5 100644
+--- a/examples/mosaico/CMakeLists.txt
++++ b/examples/mosaico/CMakeLists.txt
+@@ -3,12 +3,32 @@ set(mosaico "$ENV{LIVE_MOSAICO_DEPS_DIR}")
+ if(NOT mosaico)
+     set(mosaico "${CMAKE_CURRENT_LIST_DIR}/vendor")
+ endif()
+-set(LIVE_USE_MANAGED_CJSON ON CACHE BOOL "Use the IDF 6 managed cJSON component")
+-if(NOT EXISTS "${mosaico}/esp-mosaico-bsp/components/esp-mosaico-bsp/CMakeLists.txt")
+-    message(FATAL_ERROR "Run tools/prepare_mosaico.py first")
++set(peer "$ENV{LIVE_PEER_DEPS_DIR}")
++if(NOT peer)
++    set(peer "${CMAKE_BINARY_DIR}/live_peer_deps")
++    set(ENV{LIVE_PEER_DEPS_DIR} "${peer}")
++endif()
++if(NOT EXISTS "${mosaico}/esp-mosaico-bsp/components/esp-mosaico-bsp/CMakeLists.txt" OR
++   NOT EXISTS "${peer}/usrsctp/usrsctplib/usrsctp.h" OR
++   NOT EXISTS "${peer}/mbedtls/CMakeLists.txt")
++    find_package(Python3 REQUIRED COMPONENTS Interpreter)
++    execute_process(
++        COMMAND "${Python3_EXECUTABLE}" -c
++            "import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]))); from prepare_mosaico import dependencies; from prepare_peer import prepare; dependencies(Path(sys.argv[2])); prepare(Path(sys.argv[3]), native_crypto=True)"
++            "${CMAKE_CURRENT_LIST_DIR}/../../tools"
++            "${mosaico}"
++            "${peer}"
++        RESULT_VARIABLE _live_prep_rc
++    )
++    if(NOT _live_prep_rc EQUAL 0)
++        message(FATAL_ERROR "Failed to prepare Mosaico/peer dependencies (exit ${_live_prep_rc})")
++    endif()
+ endif()
++set(LIVE_USE_MANAGED_CJSON ON CACHE BOOL "Use the IDF 6 managed cJSON component")
+ set(EXTRA_COMPONENT_DIRS
+-    "$ENV{LIVE_PEER_DEPS_DIR}/mbedtls"
++    "$ENV{EH_AGENT_DIR}"
++    "$ENV{MOSAICO_BOOT_KEY_DIR}"
++    "${peer}/mbedtls"
+     "../../components/live" "../../components/live_esp32" "../../components/live_peer"
+     "${mosaico}/esp-mosaico-bsp/components/esp-mosaico-bsp"
+     "${mosaico}/esp-mosaico-bsp/components/mosaico_module_mgr"
+diff --git a/examples/mosaico/main/CMakeLists.txt b/examples/mosaico/main/CMakeLists.txt
+index c5aebdf..89d977f 100644
+--- a/examples/mosaico/main/CMakeLists.txt
++++ b/examples/mosaico/main/CMakeLists.txt
+@@ -2,8 +2,7 @@ idf_component_register(SRCS "main.cpp" "Audio.cpp" "Camera.cpp" "Hardware.cpp" "
+     "../../common/StandaloneWifi.cpp" "../../common/fonts/live_font_18.c"
+     "../../common/fonts/live_font_28.c" "../../common/fonts/live_font_36.c"
+     INCLUDE_DIRS "." "../../common" "../../common/fonts"
+-    PRIV_INCLUDE_DIRS "$ENV{LIVE_VOICE_PRIVATE_DIR}"
+-    REQUIRES live_esp32 esp-mosaico-bsp mosaico_module_camera mosaico_module_interact
+-        usb_hs_console esp_driver_jpeg esp_wifi esp_event esp_netif nvs_flash
++    REQUIRES eh_agent boot_key live_esp32 esp-mosaico-bsp mosaico_module_camera mosaico_module_interact
++        usb_hs_console esp_driver_jpeg esp_wifi esp_event esp_netif esp_http_server nvs_flash
+         esp_app_format esp_psram espressif__cjson mbedtls)
+ target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+diff --git a/examples/mosaico/main/Hardware.cpp b/examples/mosaico/main/Hardware.cpp
+index 30f24ef..f381e25 100644
+--- a/examples/mosaico/main/Hardware.cpp
++++ b/examples/mosaico/main/Hardware.cpp
+@@ -93,7 +93,7 @@ void toggle_session() {
+   live_esp32_status(&state);
+   if (state.busy)
+     live_esp32_stop();
+-  else if (wifi_ready())
++  else if (wifi_ready() && has_api_key())
+     live_esp32_start();
+ }
+ void hardware_init() {
+diff --git a/examples/mosaico/main/View.cpp b/examples/mosaico/main/View.cpp
+index 20deb2e..7224033 100644
+--- a/examples/mosaico/main/View.cpp
++++ b/examples/mosaico/main/View.cpp
+@@ -85,7 +85,7 @@ void press(lv_event_t *) {
+   live_esp32_status(&state);
+   if (state.busy)
+     live_esp32_stop();
+-  else if (wifi_ready())
++  else if (wifi_ready() && has_api_key())
+     live_esp32_start();
+ }
+ void render_captions() {
+@@ -254,7 +254,7 @@ void view_update() {
+     lv_obj_center(button_text);
+   }
+   show(welcome, !transcripts && !final);
+-  const char *status = wifi_ready() ? state.status : "Connecting Wi-Fi...";
++  const char *status = wifi_ready() ? (has_api_key() ? state.status : setup_hint()) : "Connecting Wi-Fi...";
+   show(status_label,
+        !transcripts && !final && strcmp(status, "Ready - tap Start") != 0);
+   show(captions, transcripts && !shown_photo);
+@@ -270,10 +270,10 @@ void view_update() {
+       text(values[i], value);
+     }
+   }
+-  const uint32_t color = state.active   ? profile->stop
+-                         : state.busy   ? profile->assistant
+-                         : wifi_ready() ? profile->start
+-                                        : 0x82949B;
++  const uint32_t color = state.active                      ? profile->stop
++                         : state.busy                      ? profile->assistant
++                         : (wifi_ready() && has_api_key()) ? profile->start
++                                                           : 0x82949B;
+   const char *caption = state.busy ? "Stop" : "Start";
+   if (strcmp(lv_label_get_text(button_text), caption)) {
+     text(button_text, caption);
+@@ -290,7 +290,7 @@ void view_update() {
+         lv_color_mix(lv_color_hex(color), lv_color_black(), profile->border),
+         0);
+   }
+-  if (wifi_ready() || state.busy)
++  if ((wifi_ready() && has_api_key()) || state.busy)
+     lv_obj_remove_state(button, LV_STATE_DISABLED);
+   else
+     lv_obj_add_state(button, LV_STATE_DISABLED);
+diff --git a/examples/mosaico/main/idf_component.yml b/examples/mosaico/main/idf_component.yml
+index 9ddad01..12175db 100644
+--- a/examples/mosaico/main/idf_component.yml
++++ b/examples/mosaico/main/idf_component.yml
+@@ -14,3 +14,4 @@ dependencies:
+   espressif/libpng: "1.6.59~1"
+   espressif/zlib: "1.4.0"
+   espressif/usb: "1.6.1"
++  lvgl/lvgl: "9.5.0"
+diff --git a/examples/mosaico/main/main.cpp b/examples/mosaico/main/main.cpp
+index 8b57e91..c85ec2f 100644
+--- a/examples/mosaico/main/main.cpp
++++ b/examples/mosaico/main/main.cpp
+@@ -1,4 +1,8 @@
+ #include "Board.hpp"
++extern "C" {
++#include "boot_key.h"
++}
++#include "eh_agent.h"
+ #include "CryptoTest.hpp"
+ #include "bsp/esp_mosaico.h"
+ #include "esp_app_desc.h"
+@@ -8,7 +12,6 @@
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
+-#include "live_voice_secrets.h"
+ #include "nvs_flash.h"
+ #include <atomic>
+ #include <cstdio>
+@@ -44,7 +47,7 @@ void memory_status() {
+ void command(const char *line) {
+   esp_err_t result = ESP_OK;
+   if (!strcmp(line, "live start"))
+-    result = board::wifi_ready() ? live_esp32_start() : ESP_ERR_INVALID_STATE;
++    result = (board::wifi_ready() && board::has_api_key()) ? live_esp32_start() : ESP_ERR_INVALID_STATE;
+   else if (!strcmp(line, "live stop"))
+     live_esp32_stop();
+   else if (!strcmp(line, "live mute"))
+@@ -89,6 +92,8 @@ void command(const char *line) {
+     memory_status();
+   else if (!strcmp(line, "live diagnostics"))
+     live_esp32_log_diagnostics();
++  else if (!strncmp(line, "live key ", 9))
++    result = board::set_api_key(line + 9);
+   else if (!strcmp(line, "live wifi-next"))
+     board::wifi_next();
+   else if (!strcmp(line, "live status")) {
+@@ -115,14 +120,15 @@ void command(const char *line) {
+ }
+ } // namespace
+ extern "C" void app_main() {
++  mosaico_check_boot_key();
+   ESP_ERROR_CHECK(heap_caps_register_failed_alloc_callback(allocation_failed));
+   auto result = nvs_flash_init();
+-  if (result == ESP_ERR_NVS_NO_FREE_PAGES ||
+-      result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+-    ESP_ERROR_CHECK(nvs_flash_erase());
+-    result = nvs_flash_init();
++  if (result == ESP_ERR_INVALID_STATE) {
++    result = ESP_OK;
+   }
+   ESP_ERROR_CHECK(result);
++  ESP_ERROR_CHECK(eh_agent_start());
++  ESP_ERROR_CHECK(eh_manage_wifi());
+   // Seed TLS time conservatively from this build, then refine it with SNTP.
+   // Certificate chain, hostname, and validity checks remain enabled.
+   setenv("TZ", "UTC0", 1);
+@@ -142,11 +148,11 @@ extern "C" void app_main() {
+   ESP_ERROR_CHECK(bsp_power_init());
+   board::audio_init();
+   static live_esp32_config_t config{};
+-  config.api_key = LIVE_API_KEY;
+-  config.model = LIVE_MODEL;
++  config.api_key = board::api_key();
++  config.model = "gpt-live-1.1";
+   config.wake_on_speech = true;
+   config.idle_timeout_s = 30;
+-  config.responses_model = LIVE_RESPONSES_MODEL;
++  config.responses_model = "gpt-6-luna";
+   config.responses_service_tier = "priority";
+   config.responses_web_search = true;
+   config.instructions =
+@@ -181,7 +187,8 @@ extern "C" void app_main() {
+   board::camera_init();
+   board::view_init();
+   board::wifi_init();
+-  live_esp32_preconnect(true);
++  if (board::has_api_key())
++    live_esp32_preconnect(true);
+   bsp_board_variant_t variant{};
+   const auto variant_result = bsp_board_variant_get(&variant);
+   ESP_LOGI(TAG, "Hardware: CPU=%d MHz PSRAM=%u MiB board=%s",
+diff --git a/examples/mosaico/sdkconfig.defaults b/examples/mosaico/sdkconfig.defaults
+index a6a18e3..39abb7c 100644
+--- a/examples/mosaico/sdkconfig.defaults
++++ b/examples/mosaico/sdkconfig.defaults
+@@ -2,7 +2,6 @@ CONFIG_IDF_TARGET="esp32s31"
+ CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+ CONFIG_PARTITION_TABLE_CUSTOM=y
+-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+ CONFIG_SPIRAM=y
+ CONFIG_SPIRAM_MODE_OCT=y
+ CONFIG_SPIRAM_SPEED_250M=y
+@@ -52,3 +51,5 @@ CONFIG_LV_USE_CLIB_MALLOC=y
+ CONFIG_LV_USE_CLIB_STRING=y
+ CONFIG_LV_USE_CLIB_SPRINTF=y
+ CONFIG_LV_BUILD_EXAMPLES=n
++CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
++CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
