@@ -544,17 +544,19 @@ index 9ddad01..12175db 100644
    espressif/usb: "1.6.1"
 +  lvgl/lvgl: "9.5.0"
 diff --git a/examples/mosaico/main/main.cpp b/examples/mosaico/main/main.cpp
-index 8b57e91..a40c2b3 100644
+index 8b57e91..c85ec2f 100644
 --- a/examples/mosaico/main/main.cpp
 +++ b/examples/mosaico/main/main.cpp
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,8 @@
  #include "Board.hpp"
++extern "C" {
 +#include "boot_key.h"
++}
 +#include "eh_agent.h"
  #include "CryptoTest.hpp"
  #include "bsp/esp_mosaico.h"
  #include "esp_app_desc.h"
-@@ -8,7 +10,6 @@
+@@ -8,7 +12,6 @@
  #include "esp_timer.h"
  #include "freertos/FreeRTOS.h"
  #include "freertos/task.h"
@@ -562,7 +564,7 @@ index 8b57e91..a40c2b3 100644
  #include "nvs_flash.h"
  #include <atomic>
  #include <cstdio>
-@@ -44,7 +45,7 @@ void memory_status() {
+@@ -44,7 +47,7 @@ void memory_status() {
  void command(const char *line) {
    esp_err_t result = ESP_OK;
    if (!strcmp(line, "live start"))
@@ -571,7 +573,7 @@ index 8b57e91..a40c2b3 100644
    else if (!strcmp(line, "live stop"))
      live_esp32_stop();
    else if (!strcmp(line, "live mute"))
-@@ -89,6 +90,8 @@ void command(const char *line) {
+@@ -89,6 +92,8 @@ void command(const char *line) {
      memory_status();
    else if (!strcmp(line, "live diagnostics"))
      live_esp32_log_diagnostics();
@@ -580,7 +582,7 @@ index 8b57e91..a40c2b3 100644
    else if (!strcmp(line, "live wifi-next"))
      board::wifi_next();
    else if (!strcmp(line, "live status")) {
-@@ -115,14 +118,15 @@ void command(const char *line) {
+@@ -115,14 +120,15 @@ void command(const char *line) {
  }
  } // namespace
  extern "C" void app_main() {
@@ -600,7 +602,7 @@ index 8b57e91..a40c2b3 100644
    // Seed TLS time conservatively from this build, then refine it with SNTP.
    // Certificate chain, hostname, and validity checks remain enabled.
    setenv("TZ", "UTC0", 1);
-@@ -142,11 +146,11 @@ extern "C" void app_main() {
+@@ -142,11 +148,11 @@ extern "C" void app_main() {
    ESP_ERROR_CHECK(bsp_power_init());
    board::audio_init();
    static live_esp32_config_t config{};
@@ -615,7 +617,7 @@ index 8b57e91..a40c2b3 100644
    config.responses_service_tier = "priority";
    config.responses_web_search = true;
    config.instructions =
-@@ -181,7 +185,8 @@ extern "C" void app_main() {
+@@ -181,7 +187,8 @@ extern "C" void app_main() {
    board::camera_init();
    board::view_init();
    board::wifi_init();
