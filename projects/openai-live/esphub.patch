@@ -461,7 +461,7 @@ index 31400c2..cbda3a5 100644
      "${mosaico}/esp-mosaico-bsp/components/esp-mosaico-bsp"
      "${mosaico}/esp-mosaico-bsp/components/mosaico_module_mgr"
 diff --git a/examples/mosaico/main/CMakeLists.txt b/examples/mosaico/main/CMakeLists.txt
-index c5aebdf..89d977f 100644
+index c5aebdf..cd171d4 100644
 --- a/examples/mosaico/main/CMakeLists.txt
 +++ b/examples/mosaico/main/CMakeLists.txt
 @@ -2,8 +2,7 @@ idf_component_register(SRCS "main.cpp" "Audio.cpp" "Camera.cpp" "Hardware.cpp" "
@@ -472,7 +472,7 @@ index c5aebdf..89d977f 100644
 -    REQUIRES live_esp32 esp-mosaico-bsp mosaico_module_camera mosaico_module_interact
 -        usb_hs_console esp_driver_jpeg esp_wifi esp_event esp_netif nvs_flash
 +    REQUIRES eh_agent boot_key live_esp32 esp-mosaico-bsp mosaico_module_camera mosaico_module_interact
-+        usb_hs_console esp_driver_jpeg esp_wifi esp_event esp_netif esp_http_server nvs_flash
++        esp_driver_jpeg esp_wifi esp_event esp_netif esp_http_server nvs_flash
          esp_app_format esp_psram espressif__cjson mbedtls)
  target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 diff --git a/examples/mosaico/main/Hardware.cpp b/examples/mosaico/main/Hardware.cpp
@@ -489,7 +489,7 @@ index 30f24ef..f381e25 100644
  }
  void hardware_init() {
 diff --git a/examples/mosaico/main/View.cpp b/examples/mosaico/main/View.cpp
-index 20deb2e..7224033 100644
+index 20deb2e..55a06c9 100644
 --- a/examples/mosaico/main/View.cpp
 +++ b/examples/mosaico/main/View.cpp
 @@ -85,7 +85,7 @@ void press(lv_event_t *) {
@@ -501,7 +501,39 @@ index 20deb2e..7224033 100644
      live_esp32_start();
  }
  void render_captions() {
-@@ -254,7 +254,7 @@ void view_update() {
+@@ -152,10 +152,19 @@ void render_captions() {
+ void view_init() {
+   bsp_display_config_t config = BSP_DISPLAY_DEFAULT_CONFIG();
+   config.buffer_height = 40;
+-  ESP_ERROR_CHECK(bsp_display_start_with_config(&config) ? ESP_OK : ESP_FAIL);
+-  ESP_ERROR_CHECK(bsp_display_brightness_set(brightness));
++  if (!bsp_display_start_with_config(&config)) {
++    ESP_LOGE("MosaicoView", "bsp_display_start_with_config failed");
++    return;
++  }
++  const esp_err_t b_err = bsp_display_brightness_set(brightness);
++  if (b_err != ESP_OK) {
++    ESP_LOGW("MosaicoView", "bsp_display_brightness_set failed: %s", esp_err_to_name(b_err));
++  }
+   // This BSP treats zero as a nonblocking attempt, not an infinite wait.
+-  ESP_ERROR_CHECK(bsp_display_lock(2000) ? ESP_OK : ESP_FAIL);
++  if (!bsp_display_lock(2000)) {
++    ESP_LOGE("MosaicoView", "bsp_display_lock timed out during view_init");
++    return;
++  }
+   auto *screen = lv_screen_active();
+   lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+   lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+@@ -210,6 +219,8 @@ void view_init() {
+   view_update();
+ }
+ void view_update() {
++  if (!welcome)
++    return;
+   live_esp32_status_t state{};
+   live_esp32_status(&state);
+   if (!bsp_display_lock(100))
+@@ -254,7 +265,7 @@ void view_update() {
      lv_obj_center(button_text);
    }
    show(welcome, !transcripts && !final);
@@ -510,7 +542,7 @@ index 20deb2e..7224033 100644
    show(status_label,
         !transcripts && !final && strcmp(status, "Ready - tap Start") != 0);
    show(captions, transcripts && !shown_photo);
-@@ -270,10 +270,10 @@ void view_update() {
+@@ -270,10 +281,10 @@ void view_update() {
        text(values[i], value);
      }
    }
@@ -525,7 +557,7 @@ index 20deb2e..7224033 100644
    const char *caption = state.busy ? "Stop" : "Start";
    if (strcmp(lv_label_get_text(button_text), caption)) {
      text(button_text, caption);
-@@ -290,7 +290,7 @@ void view_update() {
+@@ -290,7 +301,7 @@ void view_update() {
          lv_color_mix(lv_color_hex(color), lv_color_black(), profile->border),
          0);
    }
@@ -544,7 +576,7 @@ index 9ddad01..12175db 100644
    espressif/usb: "1.6.1"
 +  lvgl/lvgl: "9.5.0"
 diff --git a/examples/mosaico/main/main.cpp b/examples/mosaico/main/main.cpp
-index 8b57e91..c85ec2f 100644
+index 8b57e91..5363a7f 100644
 --- a/examples/mosaico/main/main.cpp
 +++ b/examples/mosaico/main/main.cpp
 @@ -1,4 +1,8 @@
@@ -582,7 +614,7 @@ index 8b57e91..c85ec2f 100644
    else if (!strcmp(line, "live wifi-next"))
      board::wifi_next();
    else if (!strcmp(line, "live status")) {
-@@ -115,14 +120,15 @@ void command(const char *line) {
+@@ -115,12 +120,11 @@ void command(const char *line) {
  }
  } // namespace
  extern "C" void app_main() {
@@ -597,13 +629,17 @@ index 8b57e91..c85ec2f 100644
 +    result = ESP_OK;
    }
    ESP_ERROR_CHECK(result);
-+  ESP_ERROR_CHECK(eh_agent_start());
-+  ESP_ERROR_CHECK(eh_manage_wifi());
    // Seed TLS time conservatively from this build, then refine it with SNTP.
-   // Certificate chain, hostname, and validity checks remain enabled.
-   setenv("TZ", "UTC0", 1);
-@@ -142,11 +148,11 @@ extern "C" void app_main() {
-   ESP_ERROR_CHECK(bsp_power_init());
+@@ -139,14 +143,18 @@ extern "C" void app_main() {
+       settimeofday(&now, nullptr);
+     }
+   }
+-  ESP_ERROR_CHECK(bsp_power_init());
++  const esp_err_t pwr_err = bsp_power_init();
++  if (pwr_err != ESP_OK) {
++    ESP_LOGE(TAG, "bsp_power_init failed: %s", esp_err_to_name(pwr_err));
++  }
++  board::view_init();
    board::audio_init();
    static live_esp32_config_t config{};
 -  config.api_key = LIVE_API_KEY;
@@ -617,10 +653,22 @@ index 8b57e91..c85ec2f 100644
    config.responses_service_tier = "priority";
    config.responses_web_search = true;
    config.instructions =
-@@ -181,7 +187,8 @@ extern "C" void app_main() {
+@@ -176,12 +184,17 @@ extern "C" void app_main() {
+   config.read = board::audio_read;
+   config.write = board::audio_write;
+   config.output_starvations = board::audio_starvations;
+-  ESP_ERROR_CHECK(live_esp32_init(&config));
++  const esp_err_t live_err = live_esp32_init(&config);
++  if (live_err != ESP_OK) {
++    ESP_LOGE(TAG, "live_esp32_init failed: %s", esp_err_to_name(live_err));
++  }
++  ESP_ERROR_CHECK(eh_agent_start());
++  ESP_ERROR_CHECK(eh_manage_wifi());
++  board::wifi_init();
+   board::hardware_init();
    board::camera_init();
-   board::view_init();
-   board::wifi_init();
+-  board::view_init();
+-  board::wifi_init();
 -  live_esp32_preconnect(true);
 +  if (board::has_api_key())
 +    live_esp32_preconnect(true);
@@ -628,7 +676,7 @@ index 8b57e91..c85ec2f 100644
    const auto variant_result = bsp_board_variant_get(&variant);
    ESP_LOGI(TAG, "Hardware: CPU=%d MHz PSRAM=%u MiB board=%s",
 diff --git a/examples/mosaico/sdkconfig.defaults b/examples/mosaico/sdkconfig.defaults
-index a6a18e3..39abb7c 100644
+index a6a18e3..dfe3c30 100644
 --- a/examples/mosaico/sdkconfig.defaults
 +++ b/examples/mosaico/sdkconfig.defaults
 @@ -2,7 +2,6 @@ CONFIG_IDF_TARGET="esp32s31"
@@ -639,9 +687,31 @@ index a6a18e3..39abb7c 100644
  CONFIG_SPIRAM=y
  CONFIG_SPIRAM_MODE_OCT=y
  CONFIG_SPIRAM_SPEED_250M=y
-@@ -52,3 +51,5 @@ CONFIG_LV_USE_CLIB_MALLOC=y
+@@ -21,13 +20,6 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+ # CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+ # CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG is not set
+ # CONFIG_USJ_ENABLE_USB_SERIAL_JTAG is not set
+-CONFIG_TINYUSB_CDC_ENABLED=y
+-CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT=y
+-CONFIG_TINYUSB_CDC_TX_BUFSIZE=4096
+-CONFIG_TINYUSB_CDC_RX_BUFSIZE=1024
+-CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_DOWNLOAD=y
+-# CONFIG_USB_HS_CONSOLE_USB_CDC_MIRROR_LOG_TO_UART is not set
+-CONFIG_TINYUSB_DESC_PRODUCT_STRING="Live Mosaico"
+ CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
+ CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
+ CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y
+@@ -52,3 +44,13 @@ CONFIG_LV_USE_CLIB_MALLOC=y
  CONFIG_LV_USE_CLIB_STRING=y
  CONFIG_LV_USE_CLIB_SPRINTF=y
  CONFIG_LV_BUILD_EXAMPLES=n
 +CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
 +CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
++# Disable CO5300 TE sync wait (matches verified EspHub ESP-Mosaico apps)
++CONFIG_BSP_CO5300_ENABLE_TE=n
++CONFIG_SPIRAM_MEMTEST=n
++CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
++# Keep default UART console and avoid --wrap=app_main TinyUSB hook
++CONFIG_TINYUSB_CDC_ENABLED=y
++# CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT is not set
++# CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_DOWNLOAD is not set
