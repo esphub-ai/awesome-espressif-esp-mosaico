@@ -676,7 +676,7 @@ index 8b57e91..5363a7f 100644
    const auto variant_result = bsp_board_variant_get(&variant);
    ESP_LOGI(TAG, "Hardware: CPU=%d MHz PSRAM=%u MiB board=%s",
 diff --git a/examples/mosaico/sdkconfig.defaults b/examples/mosaico/sdkconfig.defaults
-index a6a18e3..cd06588 100644
+index a6a18e3..dfe3c30 100644
 --- a/examples/mosaico/sdkconfig.defaults
 +++ b/examples/mosaico/sdkconfig.defaults
 @@ -2,7 +2,6 @@ CONFIG_IDF_TARGET="esp32s31"
@@ -712,6 +712,6 @@ index a6a18e3..cd06588 100644
 +CONFIG_SPIRAM_MEMTEST=n
 +CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 +# Keep default UART console and avoid --wrap=app_main TinyUSB hook
-+# CONFIG_TINYUSB_CDC_ENABLED is not set
++CONFIG_TINYUSB_CDC_ENABLED=y
 +# CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT is not set
 +# CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_DOWNLOAD is not set
