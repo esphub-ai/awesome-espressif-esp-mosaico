@@ -4,6 +4,15 @@ EspHub firmware projects for the [Espressif ESP-Mosaico](https://docs.espressif.
 
 Every project links `eh_agent` at the tag pinned in `sdk.version` and publishes OTA-ready `app.bin` releases to [EspHub](https://esphub.ai) through the `/v1/projects` API.
 
+## On EspHub
+
+[EspHub](https://esphub.ai) gives coding agents such as Claude Code, Codex, and Cursor MCP tools to build, wirelessly OTA-flash, roll back, and remotely access ESP32 boards. The projects in this repository are published to the EspHub catalog and can be installed over the air.
+
+- **Board pages:** [Espressif ESP-Mosaico](https://esphub.ai/boards/espressif/esp-mosaico)
+- **Project pages:** [ESP-Mosaico Hello World](https://esphub.ai/projects/esp-mosaico-hello-world) · [ESP-Mosaico Claw](https://esphub.ai/projects/esp-mosaico-claw) · [ESP-Mosaico Sky Hop](https://esphub.ai/projects/esp-mosaico-sky-hop) · [ESP-Mosaico Raylib Shooter](https://esphub.ai/projects/esp-mosaico-raylib-shooter) · [ESP-Mosaico Tower Defense](https://esphub.ai/projects/esp-mosaico-tower-defense) · [ESP-Mosaico Last Zone Extraction](https://esphub.ai/projects/esp-mosaico-last-zone-extraction) · [ESP-Mosaico Living Worlds](https://esphub.ai/projects/esp-mosaico-living-worlds) · [ESP-Mosaico Neon Rift Rally](https://esphub.ai/projects/esp-mosaico-neon-rift-rally)
+- **Compare:** [ESP32 boards for voice & AI assistants](https://esphub.ai/boards/best/esp32-voice-ai) · [Battery-powered ESP32 boards](https://esphub.ai/boards/best/esp32-battery) · [Wi-Fi 6 / Thread / Zigbee boards](https://esphub.ai/boards/best/esp32-wifi6-thread)
+- **Browse:** [All Espressif boards](https://esphub.ai/boards/espressif) · [All ESP32 boards](https://esphub.ai/boards) · [All projects](https://esphub.ai/projects)
+
 ## Projects
 
 | Project | Description | EspHub Project ID |
